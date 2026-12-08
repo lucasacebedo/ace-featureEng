@@ -36,6 +36,58 @@ def test_native_cross_hash_matches_reference():
     np.testing.assert_array_equal(actual, expected)
 
 
+def _ratio_spec():
+    return [
+        {
+            "name": "ratio",
+            "family": "ratios",
+            "operator": "safe_ratio",
+            "inputs": [0, 1],
+            "depth": 2,
+            "estimated_cardinality": 10,
+            "output_kind": "numeric",
+            "priority": 1.0,
+        }
+    ]
+
+
+@pytest.mark.parametrize("layout", ["fortran", "strided", "transpose"])
+def test_native_accepts_non_c_contiguous_layouts(layout):
+    base = np.arange(1.0, 97.0, dtype=np.float64).reshape(12, 8)
+    if layout == "fortran":
+        matrix = np.asfortranarray(base[:, :4])
+    elif layout == "strided":
+        matrix = base[:, ::2]
+    else:
+        matrix = base.T
+    assert not matrix.flags.c_contiguous
+    specs = _ratio_spec()
+    expected = _reference.transform_reference(matrix, specs)
+    actual = np.asarray(native().transform_cpu(matrix, json.dumps(specs)))
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=0.0, equal_nan=True)
+
+
+def test_native_temporal_accepts_fortran_layout():
+    matrix = np.asfortranarray(
+        np.asarray(
+            [
+                [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                [6.0, np.nan, 4.0, 3.0, 2.0, 1.0],
+                [4.0, 4.0, 4.0, 4.0, 4.0, 4.0],
+            ],
+            dtype=np.float64,
+        )
+    )
+    assert matrix.flags.f_contiguous and not matrix.flags.c_contiguous
+    groups = [TemporalGroup("balance", tuple(range(6)), (6, 5, 4, 3, 2, 1))]
+    expected = transform_temporal_reference(matrix, groups)
+    actual = np.asarray(
+        native().transform_temporal_cpu(matrix, json.dumps([groups[0].as_dict()]))
+    )
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+
 def test_native_temporal_matches_reference_with_missing_values():
     matrix = np.asarray(
         [

@@ -68,10 +68,14 @@ fn transform_cpu<'py>(
     let shape = x.shape();
     let rows = shape[0];
     let cols = shape[1];
-    let owned = x.as_array().to_owned();
+    // NumPy may hand us C-contiguous, Fortran-contiguous, or arbitrary
+    // strided views.  Normalize once at the FFI boundary so the native kernels
+    // always see row-major contiguous memory and never fail because of layout.
+    let view = x.as_array();
+    let owned = view.as_standard_layout().into_owned();
     let data = owned
         .as_slice()
-        .ok_or_else(|| PyValueError::new_err("X could not be made contiguous"))?;
+        .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
     let specs: Vec<types::FeatureSpec> = serde_json::from_str(specs_json)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let result = py.detach(|| cpu::transform(data, rows, cols, &specs));
@@ -89,10 +93,14 @@ fn transform_temporal_cpu<'py>(
     let shape = x.shape();
     let rows = shape[0];
     let cols = shape[1];
-    let owned = x.as_array().to_owned();
+    // NumPy may hand us C-contiguous, Fortran-contiguous, or arbitrary
+    // strided views.  Normalize once at the FFI boundary so the native kernels
+    // always see row-major contiguous memory and never fail because of layout.
+    let view = x.as_array();
+    let owned = view.as_standard_layout().into_owned();
     let data = owned
         .as_slice()
-        .ok_or_else(|| PyValueError::new_err("X could not be made contiguous"))?;
+        .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
     let groups: Vec<temporal::TemporalGroupSpec> = serde_json::from_str(groups_json)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let output_width = groups.len() * temporal::TEMPORAL_METRIC_COUNT;

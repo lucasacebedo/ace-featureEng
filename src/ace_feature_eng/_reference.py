@@ -226,7 +226,11 @@ def _matrix_only(frame: pd.DataFrame) -> np.ndarray:
         and not pd.api.types.is_bool_dtype(frame[name])
         for name in frame.columns
     ):
-        return frame.to_numpy(dtype=np.float64, copy=False)
+        matrix = frame.to_numpy(dtype=np.float64, copy=False)
+        # pandas commonly exposes homogeneous blocks as Fortran-contiguous.
+        # Keep the zero-copy fast path for C layout, otherwise normalize once
+        # before crossing the Rust FFI boundary.
+        return matrix if matrix.flags.c_contiguous else np.ascontiguousarray(matrix)
     matrix = np.empty((len(frame), frame.shape[1]), dtype=np.float64)
     numeric_positions = [
         j
@@ -254,14 +258,20 @@ def _matrix_only(frame: pd.DataFrame) -> np.ndarray:
             )
         else:
             values = series.astype("string")
-            missing = values.isna().to_numpy()
             column = matrix[:, j]
-            column[missing] = np.nan
-            present = np.flatnonzero(~missing)
-            if present.size:
-                column[present] = [
-                    _stable_string_code(str(values.iloc[i])) for i in present
-                ]
+            codes, uniques = pd.factorize(values, sort=False, use_na_sentinel=True)
+            column[codes < 0] = np.nan
+            present = codes >= 0
+            if np.any(present):
+                # Hash each distinct category once rather than every row.
+                # The per-value FNV code is unchanged, so fit/transform parity
+                # and cross-process determinism are preserved.
+                unique_codes = np.fromiter(
+                    (_stable_string_code(str(value)) for value in uniques),
+                    dtype=np.float64,
+                    count=len(uniques),
+                )
+                column[present] = unique_codes[codes[present]]
     return matrix
 
 
@@ -289,12 +299,20 @@ def _encode_frame(
         else:
             values = series.astype("string")
             arr = np.empty(len(values), dtype=np.float64)
-            is_missing = values.isna().to_numpy()
-            arr[is_missing] = np.nan
-            present = np.flatnonzero(~is_missing)
-            if present.size:
-                encoded = [_stable_string_code(str(values.iloc[i])) for i in present]
-                arr[present] = encoded
+            codes, unique_values = pd.factorize(
+                values,
+                sort=False,
+                use_na_sentinel=True,
+            )
+            arr[codes < 0] = np.nan
+            present = codes >= 0
+            if np.any(present):
+                unique_codes = np.fromiter(
+                    (_stable_string_code(str(value)) for value in unique_values),
+                    dtype=np.float64,
+                    count=len(unique_values),
+                )
+                arr[present] = unique_codes[codes[present]]
             cols.append(arr)
     matrix = np.column_stack(cols) if cols else np.empty((len(frame), 0))
     return matrix, uniques, maps
