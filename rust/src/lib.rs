@@ -74,7 +74,10 @@ fn transform_cpu<'py>(
     let specs: Vec<types::FeatureSpec> = serde_json::from_str(specs_json)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let result = if let Some(data) = view.as_slice() {
-        py.detach(|| cpu::transform(data, rows, cols, &specs))
+        // Keep the GIL while borrowing Python-owned memory. Rayon still uses
+        // native worker threads, and this avoids an unsafe concurrent mutation
+        // window through another Python alias.
+        cpu::transform(data, rows, cols, &specs)
     } else {
         let owned = view.as_standard_layout().into_owned();
         let data = owned
@@ -102,7 +105,8 @@ fn transform_temporal_cpu<'py>(
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let output_width = groups.len() * temporal::TEMPORAL_METRIC_COUNT;
     let result = if let Some(data) = view.as_slice() {
-        py.detach(|| temporal::transform(data, rows, cols, &groups))
+        // Borrowed NumPy memory remains protected by the GIL.
+        temporal::transform(data, rows, cols, &groups)
     } else {
         let owned = view.as_standard_layout().into_owned();
         let data = owned
