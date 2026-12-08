@@ -435,8 +435,14 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         return preview
 
     def fit(self, X: pd.DataFrame, y: Any = None):
+        fit_started = time.perf_counter()
         frame = pd.DataFrame(X).copy(deep=False)
+        prepare_started = time.perf_counter()
         specs, temporal_groups, preview = self._prepare(frame, y)
+        prepare_seconds = time.perf_counter() - prepare_started
+        discovery_encode_seconds = 0.0
+        discovery_generate_seconds = 0.0
+        quality_rank_seconds = 0.0
         self.execution_preview_ = preview
         self.effort_ = preview.selected_effort
         policy = policy_for(self.effort_)
@@ -452,13 +458,18 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 min(policy.discovery_rows, len(frame)),
                 random_state=self.random_state,
             )
+            t_stage = time.perf_counter()
             discovery_matrix = _reference._matrix_only(frame.iloc[sample_idx])
+            discovery_encode_seconds = time.perf_counter() - t_stage
+            t_stage = time.perf_counter()
             discovered, discovered_names = self._execute_matrix(
                 discovery_matrix, specs, temporal_groups
             )
+            discovery_generate_seconds = time.perf_counter() - t_stage
             output_kinds = [str(spec["output_kind"]) for spec in specs] + [
                 "numeric"
             ] * len(all_temporal_names)
+            t_stage = time.perf_counter()
             quality = rank_binary_features(
                 discovered,
                 y_arr[sample_idx],
@@ -467,6 +478,7 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 folds=3,
                 random_state=self.random_state,
             )
+            quality_rank_seconds = time.perf_counter() - t_stage
             ranked_full = [item.index for item in quality]
             self.feature_quality_ = [item.as_dict() for item in quality]
             selected: set[int] = set()
@@ -502,15 +514,26 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         ] + self.temporal_output_names_
 
         calibration_rows = min(len(frame), 2_048)
+        t_stage = time.perf_counter()
         calibration_matrix = _reference._matrix_only(
             frame.iloc[:calibration_rows]
         )
+        calibration_encode_seconds = time.perf_counter() - t_stage
         t0 = time.perf_counter()
         self._execute_selected(calibration_matrix)
         elapsed = max(time.perf_counter() - t0, 1e-6)
         self.transform_seconds_per_row_ = elapsed / max(calibration_rows, 1)
         self.transform_calibration_rows_ = calibration_rows
         self.transform_calibration_seconds_ = elapsed
+        self.fit_timings_ = {
+            "prepare": float(prepare_seconds),
+            "discovery_encode": float(discovery_encode_seconds),
+            "discovery_generate": float(discovery_generate_seconds),
+            "quality_rank": float(quality_rank_seconds),
+            "calibration_encode": float(calibration_encode_seconds),
+            "calibration_execute": float(elapsed),
+            "total": float(time.perf_counter() - fit_started),
+        }
         return self
 
     def _execute_selected(self, matrix: np.ndarray) -> np.ndarray:
@@ -622,6 +645,7 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             )
 
     def transform(self, X: pd.DataFrame):
+        transform_started = time.perf_counter()
         if not hasattr(self, "feature_specs_"):
             raise RuntimeError(
                 "AceFeatureEngineer must be fitted before transform"
@@ -635,6 +659,8 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
 
         generated_width = len(self.generated_feature_names_)
         generated = np.empty((len(frame), generated_width), dtype=np.float64)
+        encode_seconds = 0.0
+        execute_seconds = 0.0
         bytes_per_row = max(8 * len(frame.columns), 8)
         chunk_rows = int(
             np.clip(
@@ -645,9 +671,14 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         )
         for start in range(0, len(frame), chunk_rows):
             stop = min(start + chunk_rows, len(frame))
+            t_stage = time.perf_counter()
             matrix = _reference._matrix_only(frame.iloc[start:stop])
+            encode_seconds += time.perf_counter() - t_stage
+            t_stage = time.perf_counter()
             generated[start:stop] = self._execute_selected(matrix)
+            execute_seconds += time.perf_counter() - t_stage
 
+        assembly_started = time.perf_counter()
         generated_frame = pd.DataFrame(
             generated,
             columns=self.generated_feature_names_,
@@ -666,6 +697,15 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             if self.keep_original
             else generated_frame
         )
+        assembly_seconds = time.perf_counter() - assembly_started
+        self.last_transform_timings_ = {
+            "encode": float(encode_seconds),
+            "execute": float(execute_seconds),
+            "assembly": float(assembly_seconds),
+            "total": float(time.perf_counter() - transform_started),
+            "rows": int(len(frame)),
+            "chunks": int((len(frame) + chunk_rows - 1) // chunk_rows) if len(frame) else 0,
+        }
         return result if self.output == "pandas" else result.to_numpy()
 
     def _native_payload(self) -> str:

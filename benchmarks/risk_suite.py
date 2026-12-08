@@ -384,7 +384,9 @@ def benchmark_one(
         )
 
     fe_train, fe_train_transform_seconds = _timed(lambda: fe.transform(X_train))
+    fe_train_internal = dict(getattr(fe, "last_transform_timings_", {}))
     fe_test, fe_test_transform_seconds = _timed(lambda: fe.transform(X_test))
+    fe_test_internal = dict(getattr(fe, "last_transform_timings_", {}))
     fe_train = pd.DataFrame(fe_train).reset_index(drop=True)
     fe_test = pd.DataFrame(fe_test).reset_index(drop=True)
     fe_train.columns = [str(c) for c in fe_train.columns]
@@ -435,6 +437,17 @@ def benchmark_one(
             "fe_quality_seconds": float(fe_quality_seconds),
         }
     )
+    for key, value in getattr(fe, "fit_timings_", {}).items():
+        record[f"fe_internal_fit_{key}_seconds"] = float(value)
+    for key, value in fe_train_internal.items():
+        if isinstance(value, (int, float)):
+            suffix = "seconds" if key not in {"rows", "chunks"} else key
+            record[f"fe_internal_train_{key}_{suffix}"] = value
+    for key, value in fe_test_internal.items():
+        if isinstance(value, (int, float)):
+            suffix = "seconds" if key not in {"rows", "chunks"} else key
+            record[f"fe_internal_test_{key}_{suffix}"] = value
+
     record.update(summarise_quality(generated_quality, "fe_generated"))
     raw_top10 = record.get("raw_top10_mean_gini")
     fe_top10 = record.get("fe_generated_top10_mean_gini")
