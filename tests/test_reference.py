@@ -102,3 +102,30 @@ def test_matrix_only_matches_full_encoder_for_mixed_frame():
     expected, _, _ = _encode_frame(frame)
     actual = _matrix_only(frame)
     np.testing.assert_allclose(actual, expected, equal_nan=True)
+
+
+def test_matrix_only_categorical_hashing_is_stable_and_c_contiguous():
+    frame = pd.DataFrame(
+        {
+            "amount": [1.0, 2.0, 3.0, 4.0, 5.0],
+            "segment": ["repeat", "repeat", "other", None, "repeat"],
+        }
+    )
+    matrix = _matrix_only(frame)
+    repeat_code = _encode_frame(pd.DataFrame({"segment": ["repeat"]}))[0][0, 0]
+    other_code = _encode_frame(pd.DataFrame({"segment": ["other"]}))[0][0, 0]
+
+    assert matrix.flags.c_contiguous
+    assert matrix[0, 1] == repeat_code
+    assert matrix[1, 1] == repeat_code
+    assert matrix[2, 1] == other_code
+    assert np.isnan(matrix[3, 1])
+    assert matrix[4, 1] == repeat_code
+
+
+def test_matrix_only_normalizes_homogeneous_numeric_dataframe_to_c_layout():
+    base = np.arange(60.0, dtype=np.float64).reshape(12, 5)
+    frame = pd.DataFrame(np.asfortranarray(base), columns=list("abcde"))
+    matrix = _matrix_only(frame)
+    assert matrix.flags.c_contiguous
+    np.testing.assert_array_equal(matrix, base)
