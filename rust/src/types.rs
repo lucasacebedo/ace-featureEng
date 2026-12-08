@@ -25,7 +25,7 @@ pub enum SemanticRole {
 }
 
 impl SemanticRole {
-    pub fn from_str(value: &str) -> Self {
+    pub fn parse(value: &str) -> Self {
         match value.to_ascii_lowercase().as_str() {
             "amount" => Self::Amount,
             "balance" => Self::Balance,
@@ -74,13 +74,21 @@ impl SemanticRole {
     }
 
     pub fn is_categorical_like(self) -> bool {
-        matches!(self, Self::Segment | Self::Flag | Self::Status | Self::Category)
+        matches!(
+            self,
+            Self::Segment | Self::Flag | Self::Status | Self::Category
+        )
     }
 
     pub fn is_amount_like(self) -> bool {
         matches!(
             self,
-            Self::Amount | Self::Balance | Self::Limit | Self::Payment | Self::PaymentDue | Self::Arrears
+            Self::Amount
+                | Self::Balance
+                | Self::Limit
+                | Self::Payment
+                | Self::PaymentDue
+                | Self::Arrears
         )
     }
 }
@@ -98,7 +106,6 @@ pub enum OutputKind {
 pub enum Operator {
     SafeRatio,
     Difference,
-    RelativeDifference,
     Product,
     SignedLog1p,
     PositiveFlag,
@@ -137,11 +144,15 @@ pub struct AutoConfig {
 impl AutoConfig {
     pub fn resolve(rows: usize, cols: usize) -> Self {
         let scale = (cols.max(1) as f64).sqrt().ceil() as usize;
-        let max_features = (64 + 12 * scale).clamp(96, 512);
-        let beam_width = (16 + 4 * scale).clamp(24, 96);
-        let min_cell_rows = ((rows as f64 * 0.001).ceil() as usize).clamp(50, 1_000);
-        let support_cap = if rows == 0 { 16 } else { (rows / min_cell_rows.max(1)).max(16) };
-        let max_cardinality = support_cap.clamp(16, 256);
+        let max_features = (96 + 16 * scale).clamp(128, 768);
+        let beam_width = (24 + 4 * scale).clamp(32, 128);
+        let min_cell_rows = ((rows as f64 * 0.0002).ceil() as usize).clamp(10, 250);
+        let support_cap = if rows == 0 {
+            64
+        } else {
+            (rows / min_cell_rows.max(1)).max(64)
+        };
+        let max_cardinality = support_cap.clamp(128, 4_096);
         Self {
             rows,
             cols,

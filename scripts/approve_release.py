@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTDIR = ROOT / ".audit"
 
 
-def load(name: str):
+def load(name: str) -> dict[str, object]:
     path = OUTDIR / name
     return json.loads(path.read_text()) if path.exists() else {"status": "missing"}
 
@@ -16,8 +16,8 @@ def load(name: str):
 def main() -> int:
     audit = load("audit.json")
     debug = load("debug.json")
-    baseline = (ROOT / "docs/DEPENDENCIES.md").read_text()
-    baseline_ok = "2026-12-08" in baseline
+    dependency_text = (ROOT / "docs/DEPENDENCIES.md").read_text()
+    baseline_ok = "2026-12-08" in dependency_text
     approved = audit.get("status") == "pass" and debug.get("status") == "pass" and baseline_ok
     result = {
         "approved": approved,

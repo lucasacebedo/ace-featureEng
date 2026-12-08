@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -10,25 +11,65 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".audit" / "debug.json"
 
 
-def run(cmd: list[str], required: bool) -> dict:
-    if shutil.which(cmd[0]) is None:
-        return {"cmd": cmd, "status": "fail" if required else "skip", "reason": f"{cmd[0]} unavailable"}
-    p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
-    return {"cmd": cmd, "status": "pass" if p.returncode == 0 else "fail", "stdout": p.stdout[-4000:], "stderr": p.stderr[-4000:]}
+def run(cmd: list[str], *, required: bool = True) -> dict[str, object]:
+    executable = cmd[0]
+    available = (
+        True if executable == sys.executable else shutil.which(executable) is not None
+    )
+    if not available:
+        return {
+            "cmd": cmd,
+            "status": "fail" if required else "skip",
+            "reason": f"{executable} unavailable",
+        }
+    env = os.environ.copy()
+    src = str(ROOT / "src")
+    env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    process = subprocess.run(
+        cmd,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    return {
+        "cmd": cmd,
+        "status": "pass" if process.returncode == 0 else "fail",
+        "stdout": process.stdout[-8000:],
+        "stderr": process.stderr[-8000:],
+    }
 
 
 def main() -> int:
-    ci = __import__("os").environ.get("ACE_STRICT_CI") == "1"
+    strict_ci = os.environ.get("ACE_STRICT_CI") == "1"
     checks = [
-        run([sys.executable, "-m", "pytest", "-q"], required=True),
-        run([sys.executable, "-m", "compileall", "-q", "src", "tests", "scripts"], required=True),
-        run(["cargo", "fmt", "--manifest-path", "rust/Cargo.toml", "--", "--check"], required=ci),
-        run(["cargo", "clippy", "--manifest-path", "rust/Cargo.toml", "--all-targets", "--", "-D", "warnings"], required=ci),
-        run(["cargo", "test", "--manifest-path", "rust/Cargo.toml"], required=ci),
+        run([sys.executable, "-m", "pytest", "-q"]),
+        run([sys.executable, "-m", "compileall", "-q", "src", "tests", "scripts"]),
+        run(["ruff", "check", "src", "tests", "scripts"], required=strict_ci),
+        run(["cargo", "fmt", "--manifest-path", "rust/Cargo.toml", "--", "--check"], required=strict_ci),
+        run(
+            [
+                "cargo",
+                "clippy",
+                "--release",
+                "--manifest-path",
+                "rust/Cargo.toml",
+                "--all-targets",
+                "--",
+                "-D",
+                "warnings",
+            ],
+            required=strict_ci,
+        ),
+        run(
+            ["cargo", "test", "--release", "--manifest-path", "rust/Cargo.toml"],
+            required=strict_ci,
+        ),
     ]
-    status = "pass" if all(c["status"] != "fail" for c in checks) else "fail"
+    status = "pass" if all(check["status"] != "fail" for check in checks) else "fail"
     OUT.parent.mkdir(exist_ok=True)
-    OUT.write_text(json.dumps({"status": status, "ci": ci, "checks": checks}, indent=2))
+    OUT.write_text(json.dumps({"status": status, "ci": strict_ci, "checks": checks}, indent=2))
     print(OUT.read_text())
     return 0 if status == "pass" else 1
 

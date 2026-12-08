@@ -1,36 +1,107 @@
 # ace-featureEng
 
-`ace-featureEng` is a risk-first automatic feature-engineering library with a Rust core. It is built for behavioural credit-risk and collections-style data where useful predictors often live in ratios, recency, delinquency severity, payment behaviour, exposure evolution, flags, segments and controlled interactions.
+`ace-featureEng` is a performance-first feature discovery engine for tabular and temporal data. It is designed for fast experimentation: explore on a bounded discovery sample, keep only evidence-backed candidates, then execute the surviving recipe on the full dataset with Rust/Arrow/Parquet.
 
-The first alpha is **not** a generic mathematical feature factory. Its differentiator is a semantic feature grammar plus cardinality-aware search that can explore constructs such as:
-
-```text
-amount × flag × recency × segment
-balance / limit
-payment / balance
-payment / payment_due
-arrears / balance
-recency × delinquency_status
-segment × delinquency_status
-count × recency
-```
-
-without materialising the full Cartesian search space.
-
-## Minimal use
+The default stays simple:
 
 ```python
 from ace_feature_eng import AceFeatureEngineer
 
 fe = AceFeatureEngineer()
+preview = fe.preview(X_train, y_train)
+print(preview)
+
 X_train_fe = fe.fit_transform(X_train, y_train)
 X_test_fe = fe.transform(X_test)
-
-print(fe.diagnostics())
-print(fe.feature_plan().head(20))
 ```
 
-The normal default is `backend="auto"`. GPU is a preference, never a hard requirement. If no suitable hardware adapter exists, or GPU execution fails, the library falls back to Rust CPU and then to the Python reference path rather than failing the experiment.
+`AceFeatureEngineer()` automatically chooses the richest `full`, `balanced`, or `fast` plan that fits the default latency and memory budgets. If even the fast plan is unsafe, it stops **before** the expensive calculation and reports alternatives.
+
+## Performance contract
+
+Performance is treated as an engineering constraint, not a marketing number.
+
+- no universal `100x` or `1000x` claim;
+- estimate before materialization;
+- bound discovery rows and candidate width;
+- reuse/fuse temporal calculations;
+- stream Parquet in bounded batches;
+- use Rust/Rayon for the hot path;
+- prefer CPU unless a measured GPU break-even gate says otherwise;
+- never fail because a GPU is missing;
+- never silently sacrifice validation quality to hit a latency target.
+
+The fastest computation is the one the engine proves it does not need to run.
+
+## Temporal mining is first-class
+
+Columns such as `balance_m12 ... balance_m1` are detected as one chronological series and evaluated in a fused pass. Alpha.1 currently materializes a compact high-value temporal core:
+
+- mean;
+- volatility;
+- linear slope;
+- acceleration (mean second difference);
+- momentum;
+- RSI;
+- current position in historical range;
+- normalized maximum drawdown;
+- recent / long-term mean;
+- recent / previous-window mean.
+
+Aggregate windows such as `payment_L3M`, `payment_L4-6M`, and `payment_L12M` also generate recent-vs-long and recent-vs-previous ratios/deltas.
+
+This is intentionally smaller than a brute-force time-series library. Expensive entropy, spectral, change-point and large operator families remain benchmark/quality gated until they prove incremental value.
+
+## Arrow and Parquet fast paths
+
+Pandas remains a user-facing compatibility adapter, but it is no longer the intended large-data execution layer.
+
+Any Arrow C-stream compatible table can be transformed without pandas materialization:
+
+```python
+arrow_result = fe.transform_arrow(table)
+```
+
+A fitted feature recipe can also be streamed directly from Parquet to Parquet:
+
+```python
+print(fe.preview_parquet("large_input.parquet"))
+
+stats = fe.transform_parquet(
+    "large_input.parquet",
+    "large_features.parquet",
+)
+```
+
+The Parquet path uses projection pushdown for fitted inputs, bounded record batches, Arrow column buffers and Rust kernels. It writes incrementally, so total file size does not determine RAM usage.
+
+## User-controlled budgets
+
+```python
+fe = AceFeatureEngineer(
+    max_wait_seconds=15,
+    max_memory_mb=2048,
+)
+```
+
+The default `effort="auto"` reduces search effort rather than launching a plan expected to violate the budget. The user can explicitly choose `fast`, `balanced`, or `full` when quality is worth extra latency; memory remains a hard safety boundary.
+
+## Optional semantic planner
+
+The deterministic planner is the default and requires no AI service.
+
+For an optional AI-assisted search, pass a callback:
+
+```python
+fe = AceFeatureEngineer(
+    planner="hybrid",
+    planner_callback=my_planner,
+)
+```
+
+The callback receives only a small metadata contract: task type, semantic counts, available feature families, temporal-series names/lengths and the feature budget. Raw observations are not sent. The response is a closed directive (`prioritize`, `deprioritize`, `deny`, `max_depth` and temporal-series priority); executable code and invented operators are rejected.
+
+The AI can decide **where to search**. It never decides how arbitrary code is executed.
 
 ## Native composition with ace-varclus
 
@@ -42,66 +113,20 @@ model = make_risk_pipeline(LogisticRegression(max_iter=1000))
 model.fit(X_train, y_train)
 ```
 
-Pipeline:
+Intended flow:
 
 ```text
-raw data -> ace-featureEng -> ace-varclus -> model
+raw data
+  -> ace-featureEng: discover complementary signal
+  -> ace-varclus: compress redundant structure
+  -> predictive model
 ```
 
-For a source checkout of the sibling library:
+## Risk Analytics knowledge without a Risk-only API
 
-```bash
-pip install git+https://github.com/lucasacebedo/ace-varclus.git
-```
+The generic engine understands numeric, categorical and temporal structures. A semantic layer additionally recognizes concepts such as balance, limit, payment, arrears, recency, status, segment and flags, enabling hypotheses such as utilization, repayment capacity, arrears burden and risk-conditioned interactions.
 
-## What the default alpha does
-
-| Problem | Default behaviour |
-|---|---|
-| Mixed numeric/categorical input | Automatic semantic role inference |
-| Monetary / exposure variables | Signed-log, flags, ratios and deltas |
-| Recency / tenure | Bounded recency buckets and interactions |
-| Delinquency status | Severity buckets and controlled crosses |
-| Segments / flags | Cardinality-gated interactions |
-| Missing values | Explicit missingness signals; safe arithmetic |
-| Division by zero | Returns missing, never crashes |
-| Interaction explosion | ACE Cardinality Guard rejects sparse crosses before materialisation |
-| Search depth | Bounded to 4, best-first rather than exhaustive |
-| Output width | Automatic feature budget, max 512 in alpha |
-| CPU | Rayon-parallel Rust core |
-| GPU | wgpu portability across Metal / Direct3D 12 / Vulkan; resilient fallback |
-| Downstream redundancy | Native sklearn composition with `VarClusACE()` |
-
-## Cardinality-aware search
-
-For each categorical or bucketed interaction, the engine estimates effective cardinality and expected observations per state before creating the feature. The default adaptive budget is:
-
-```text
-min_cell_rows = clamp(ceil(0.1% * n), 50, 1000)
-max_cardinality = min(256, floor(n / min_cell_rows))
-```
-
-Deeper crosses receive extra cardinality pressure. This makes four-way risk composites possible when the data support them and rejects them when they would mostly create rare cells.
-
-See [ACE Cardinality Guard](docs/CARDINALITY.md) and [Risk Feature Grammar](docs/RISK_FEATURE_GRAMMAR.md).
-
-## Performance position
-
-The design goal is to make feature search interactive at 100k+ rows and to target **up to 1,000x** improvement on selected workloads where Python-heavy baselines perform repeated enumeration/materialisation. Alpha.1 does **not** claim a universal 1,000x speedup. Any published speedup must pass the benchmark publication gate in [Performance](docs/PERFORMANCE.md).
-
-The speed strategy is primarily algorithmic first, native second:
-
-- prune candidates before materialisation;
-- bounded semantic grammar instead of arbitrary Cartesian search;
-- Rust row kernels and Rayon parallelism;
-- GPU only beyond a workload break-even point;
-- immediate handoff to ace-varclus for redundancy reduction.
-
-## Research basis
-
-The project is informed by the modern feature-engineering framework of transformations, categorical representation, interactions, profile/time-based summaries, missingness handling, and subsequent feature selection. It also incorporates ideas from automated feature synthesis, feature hashing and leakage-safe target-statistic research, adapted to a risk-specific and stability-aware search procedure.
-
-See [Research](docs/RESEARCH.md) and [Source register](docs/research/SOURCES.md).
+The core API is generic; Risk Analytics is an additional semantic advantage, not a restriction.
 
 ## Development
 
@@ -119,22 +144,7 @@ Native build:
 maturin develop --release
 ```
 
-## Release quality gate
-
-Three executable reviewers are included:
-
-1. `scripts/audit_repo.py` — architecture, dependencies, docs and claim discipline;
-2. `scripts/debug_repo.py` — Python tests, bytecode checks, Rust fmt/clippy/tests;
-3. `scripts/approve_release.py` — final pass/fail gate after the first two succeed.
-
-CI runs the stack on Linux, macOS and Windows.
-
-## Alpha boundaries
-
-- Alpha.1 uses analytical cardinality estimation; sampled observed-cardinality and OOF target-aware level consolidation are planned next.
-- The GPU kernel infrastructure is present, but mixed-grammar execution defaults to Rust CPU until dense GPU dispatch is benchmarked and validated.
-- Rust/native builds require a Rust toolchain; source checkout without the extension uses the Python reference implementation.
-- Target-aware candidate scoring, temporal/group-safe cross-fitting, PSI/PRS stability gates and monotonic WOE consolidation are roadmap items rather than silently claimed features.
+See `docs/PERFORMANCE_ARCHITECTURE.md`, `docs/TEMPORAL_ENGINE.md`, `docs/PLANNER.md`, and `docs/IMPLEMENTATION_STATUS.md` for the alpha contract.
 
 ## License
 

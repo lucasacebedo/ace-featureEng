@@ -1,28 +1,37 @@
-# Performance contract
+# Performance
 
-The engineering target is **up to 1,000x acceleration on selected feature-search workloads** versus Python-heavy baselines. This is not a universal claim and is not published as achieved in alpha.1.
+See [Performance architecture](PERFORMANCE_ARCHITECTURE.md) for the execution design.
 
-## How the design attacks latency
+## Current local regression baseline
 
-- prune before materialization;
-- avoid full Cartesian interaction enumeration;
-- fuse row-wise transforms in Rust;
-- parallelise independent rows with Rayon;
-- keep small workloads on CPU;
-- use wgpu for large dense arithmetic where transfer cost is amortised;
-- reuse encoded columns;
-- bound output width automatically;
-- connect directly to ace-varclus so redundant generated variables can be reduced immediately.
+A development-machine Python-reference sanity run on 2026-12-08 used:
 
-## Publication gate for any speedup claim
+```text
+rows: 100,000
+raw monthly history: 12 balance columns + limit
+resolved backend: python reference
+generated features: 64
+transform wall time: ~0.57 s
+```
 
-A speedup is reported only when:
+This measurement is **not** a Rust benchmark, not a comparison with Featuretools/Feature-engine, and not a universal acceleration claim. It is included only as a regression sanity check for the current candidate/output shape.
 
-1. baseline and candidate produce semantically equivalent features;
-2. outputs pass numerical/cardinality parity checks;
-3. machine, OS, CPU/GPU, package versions and wall times are recorded;
-4. at least 5 warm runs are measured after one warm-up;
-5. peak RSS is reported;
-6. the benchmark script and raw JSON are committed.
+The benchmark command is:
 
-For a 1,000x headline, the exact workload must be named. The project must never imply that every transformation or every dataset is 1,000x faster.
+```bash
+python benchmarks/benchmark_temporal.py --rows 100000 --months 12 --backend auto
+```
+
+## Release performance gates
+
+Before publishing a speedup factor:
+
+- benchmark the same feature semantics;
+- record warm-up + repeated wall times;
+- record peak RSS;
+- report CPU/GPU, OS and dependency versions;
+- validate native/reference parity;
+- separate IO, discovery, selection and full transform stages;
+- commit raw result JSON.
+
+A target such as `1000x` is an engineering aspiration for selected search-heavy workloads, not a property of the library.

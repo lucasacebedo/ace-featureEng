@@ -1,30 +1,42 @@
-# ACE Cardinality Guard (ACG)
+# Cardinality and search breadth
 
-The cardinality controller is the core differentiator of the alpha.
+Version `0.2.0a1` changes the alpha.1 philosophy.
 
-## Problem
+Cardinality is no longer the primary optimization objective. **Feature quality comes first.** The library distinguishes:
 
-A naive interaction such as `amount × flag × recency × segment` can create millions of states. Most cells are then rare, unstable, expensive to materialize and prone to overfit.
+1. **candidate width** — how many feature hypotheses are explored;
+2. **state cardinality** — how many distinct states one categorical interaction can create;
+3. **materialized width** — how many features survive to full-data execution.
 
-## Procedure
+## Discovery policy
 
-For each candidate, ACG works before the full feature is created:
+Candidate width is allowed to grow on a bounded discovery sample. The engine then ranks/prunes before full materialization.
 
-1. **Semantic compression.** Continuous monetary variables are treated as bounded candidate buckets for categorical crosses; flags are capped at 2 states; recency and tenure at 8 states; delinquency status at 6 states; segments at the adaptive global cap.
-2. **Cardinality upper bound.** The product of effective input cardinalities is capped by the number of rows.
-3. **Support gate.** A candidate is rejected when expected rows per cell fall below `min_cell_rows`.
-4. **Adaptive budget.** `max_cardinality = min(256, floor(n / min_cell_rows))`, with `min_cell_rows = clamp(ceil(0.1% * n), 50, 1000)`.
-5. **Cardinality pressure.** Deeper crosses are penalised even when they technically fit the budget.
-6. **Best-first expansion.** Only high-priority parents are expanded; the engine never enumerates the complete Cartesian feature space.
+The state-cardinality guard is now a hard safety check rather than an early aggressive optimizer. Alpha defaults allow substantially more states than v0.1, while still rejecting combinations whose estimated support is too sparse.
 
-The alpha uses a conservative analytical bound. The next release will add sampled observed-cardinality estimation and out-of-fold target-aware rare-level consolidation without changing the public default API.
+For `n` rows:
 
-## Design objective
+```text
+min_cell_rows = clamp(ceil(0.02% * n), 10, 250)
+max_cardinality = clamp(max(128, n / min_cell_rows), 128, 4096)
+```
 
-ACG optimises three quantities simultaneously:
+These are alpha safety heuristics, not universal statistical optima.
 
-- predictive opportunity;
-- minimum support / stability of each state;
-- compute and memory cost.
+## Why sample first
 
-It is intentionally stricter than a generic hashing trick because risk analytics typically requires interpretable and monitorable variables.
+A potentially useful interaction should not be killed solely because materializing it on the full table would be expensive. The intended sequence is:
+
+```text
+expand on bounded sample
+ -> measure quality/stability
+ -> remove weak candidates
+ -> compress redundancy
+ -> materialize survivors on full data
+```
+
+This protects quality while preventing a full-data combinatorial explosion.
+
+## Future gate
+
+Observed-cardinality estimation, supervised rare-level consolidation and incremental complementarity will be added only after leakage-safe validation and benchmark coverage.

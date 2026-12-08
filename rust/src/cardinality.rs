@@ -4,19 +4,17 @@ use crate::types::{AutoConfig, SemanticRole};
 pub struct CardinalityDecision {
     pub accepted: bool,
     pub estimated: usize,
-    pub budget: usize,
-    pub expected_cell_rows: usize,
     pub pressure: f64,
 }
 
 fn effective_cardinality(role: SemanticRole, unique: usize, cfg: &AutoConfig) -> usize {
     match role {
-        SemanticRole::Flag => unique.min(2).max(1),
-        SemanticRole::Status => unique.min(cfg.status_bins).max(1),
-        SemanticRole::Recency | SemanticRole::Tenure => unique.min(cfg.recency_bins).max(1),
-        SemanticRole::Segment | SemanticRole::Category => unique.min(cfg.max_cardinality).max(1),
+        SemanticRole::Flag => unique.clamp(1, 2),
+        SemanticRole::Status => unique.clamp(1, cfg.status_bins),
+        SemanticRole::Recency | SemanticRole::Tenure => unique.clamp(1, cfg.recency_bins),
+        SemanticRole::Segment | SemanticRole::Category => unique.clamp(1, cfg.max_cardinality),
         SemanticRole::Identifier => cfg.max_cardinality.saturating_add(1),
-        _ => unique.min(16).max(1),
+        _ => unique.clamp(1, 32),
     }
 }
 
@@ -27,18 +25,16 @@ pub fn estimate_cross(
 ) -> CardinalityDecision {
     let mut estimated = 1usize;
     for (&role, &unique) in roles.iter().zip(unique_counts.iter()) {
-        let k = effective_cardinality(role, unique, cfg);
-        estimated = estimated.saturating_mul(k).min(cfg.rows.max(1));
+        estimated = estimated
+            .saturating_mul(effective_cardinality(role, unique, cfg))
+            .min(cfg.rows.max(1));
     }
-    let budget = cfg.max_cardinality.min((cfg.rows / cfg.min_cell_rows.max(1)).max(1));
-    let expected_cell_rows = if estimated == 0 { 0 } else { cfg.rows / estimated.max(1) };
+    let expected_cell_rows = cfg.rows / estimated.max(1);
     let depth_penalty = 1.0 + 0.15 * roles.len().saturating_sub(2) as f64;
-    let pressure = (estimated as f64 / budget.max(1) as f64) * depth_penalty;
+    let pressure = (estimated as f64 / cfg.max_cardinality.max(1) as f64) * depth_penalty;
     CardinalityDecision {
-        accepted: estimated <= budget && expected_cell_rows >= cfg.min_cell_rows,
+        accepted: estimated <= cfg.max_cardinality && expected_cell_rows >= cfg.min_cell_rows,
         estimated,
-        budget,
-        expected_cell_rows,
         pressure,
     }
 }
@@ -54,13 +50,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn high_cardinality_cross_is_rejected() {
+    fn explosive_cross_is_still_rejected() {
         let cfg = AutoConfig::resolve(100_000, 20);
-        let d = estimate_cross(
-            &[SemanticRole::Segment, SemanticRole::Category, SemanticRole::Recency],
-            &[200, 200, 200],
+        let decision = estimate_cross(
+            &[
+                SemanticRole::Segment,
+                SemanticRole::Category,
+                SemanticRole::Recency,
+            ],
+            &[4_000, 4_000, 200],
             &cfg,
         );
-        assert!(!d.accepted);
+        assert!(!decision.accepted);
     }
 }

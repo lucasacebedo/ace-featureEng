@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import StratifiedKFold
+
+
+@dataclass(frozen=True)
+class FeatureQuality:
+    index: int
+    name: str
+    mean_gini: float
+    std_gini: float
+    stable_gini: float
+    valid_folds: int
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "index": self.index,
+            "name": self.name,
+            "mean_gini": self.mean_gini,
+            "std_gini": self.std_gini,
+            "stable_gini": self.stable_gini,
+            "valid_folds": self.valid_folds,
+        }
+
+
+def stratified_sample_indices(
+    y: np.ndarray,
+    max_rows: int,
+    *,
+    random_state: int = 42,
+) -> np.ndarray:
+    y = np.asarray(y)
+    n = len(y)
+    if n <= max_rows:
+        return np.arange(n)
+    classes, inverse = np.unique(y, return_inverse=True)
+    rng = np.random.default_rng(random_state)
+    selected: list[np.ndarray] = []
+    remaining = max_rows
+    for class_id, _ in enumerate(classes):
+        idx = np.flatnonzero(inverse == class_id)
+        share = max(1, int(round(max_rows * len(idx) / n)))
+        take = min(len(idx), share, remaining)
+        if take:
+            selected.append(rng.choice(idx, size=take, replace=False))
+            remaining -= take
+    if remaining > 0:
+        used = np.concatenate(selected) if selected else np.empty(0, dtype=int)
+        mask = np.ones(n, dtype=bool)
+        mask[used] = False
+        pool = np.flatnonzero(mask)
+        if len(pool):
+            selected.append(rng.choice(pool, size=min(remaining, len(pool)), replace=False))
+    out = np.sort(np.concatenate(selected))
+    return out[:max_rows]
+
+
+def _numeric_fold_ginis(
+    values: np.ndarray, y_binary: np.ndarray, fold_indices: list[np.ndarray]
+) -> list[float]:
+    ginis: list[float] = []
+    for test in fold_indices:
+        x_fold = values[test]
+        y_fold = y_binary[test]
+        finite = np.isfinite(x_fold)
+        if finite.sum() < 20 or len(np.unique(y_fold[finite])) != 2:
+            continue
+        x_valid = x_fold[finite]
+        if np.nanmax(x_valid) - np.nanmin(x_valid) <= 1e-12:
+            continue
+        try:
+            auc = float(roc_auc_score(y_fold[finite], x_valid))
+        except ValueError:
+            continue
+        ginis.append(abs(2.0 * auc - 1.0))
+    return ginis
+
+
+def _categorical_fold_ginis(
+    values: np.ndarray,
+    y_binary: np.ndarray,
+    fold_indices: list[np.ndarray],
+    *,
+    smoothing: float = 20.0,
+) -> list[float]:
+    finite = np.isfinite(values)
+    if finite.sum() < 20:
+        return []
+    categories, inverse = np.unique(values[finite], return_inverse=True)
+    if len(categories) <= 1:
+        return []
+    codes = np.full(len(values), -1, dtype=np.int32)
+    codes[finite] = inverse.astype(np.int32, copy=False)
+    k = len(categories)
+    global_count = np.bincount(codes[finite], minlength=k).astype(np.float64)
+    global_bad = np.bincount(
+        codes[finite], weights=y_binary[finite], minlength=k
+    ).astype(np.float64)
+    prior = float(np.mean(y_binary))
+    ginis: list[float] = []
+    for test in fold_indices:
+        valid_test = test[codes[test] >= 0]
+        if len(valid_test) < 20 or len(np.unique(y_binary[valid_test])) != 2:
+            continue
+        test_codes = codes[valid_test]
+        test_count = np.bincount(test_codes, minlength=k).astype(np.float64)
+        test_bad = np.bincount(
+            test_codes, weights=y_binary[valid_test], minlength=k
+        ).astype(np.float64)
+        train_count = global_count - test_count
+        train_bad = global_bad - test_bad
+        lookup = (train_bad + smoothing * prior) / (train_count + smoothing)
+        try:
+            auc = float(roc_auc_score(y_binary[valid_test], lookup[test_codes]))
+        except ValueError:
+            continue
+        ginis.append(abs(2.0 * auc - 1.0))
+    return ginis
+
+
+def rank_binary_features(
+    matrix: np.ndarray,
+    y: np.ndarray,
+    names: list[str],
+    *,
+    discrete: list[bool] | None = None,
+    folds: int = 3,
+    random_state: int = 42,
+) -> list[FeatureQuality]:
+    """Rank candidates by stable out-of-fold univariate discrimination.
+
+    Continuous features use their raw held-out ordering. Discrete features use
+    smoothed target-rate lookup tables fitted on the complementary folds, so
+    arbitrary category codes are never treated as ordered numeric values.
+
+    This is a discovery ranking signal, not an unbiased model-performance estimate.
+    The transformer must still be fitted inside the outer model validation pipeline.
+    """
+
+    X = np.asarray(matrix, dtype=np.float64)
+    y = np.asarray(y)
+    if X.ndim != 2 or X.shape[0] != len(y):
+        raise ValueError("matrix and y have incompatible shapes")
+    if X.shape[1] != len(names):
+        raise ValueError("names length must match matrix width")
+    if discrete is None:
+        discrete = [False] * X.shape[1]
+    if len(discrete) != X.shape[1]:
+        raise ValueError("discrete length must match matrix width")
+    unique = np.unique(y)
+    if len(unique) != 2:
+        return []
+    y_binary = (y == unique[-1]).astype(np.float64)
+    class_counts = np.bincount(y_binary.astype(np.int8), minlength=2)
+    effective_folds = min(int(folds), int(class_counts.min()))
+    if effective_folds < 2:
+        return []
+
+    splitter = StratifiedKFold(
+        n_splits=effective_folds,
+        shuffle=True,
+        random_state=random_state,
+    )
+    fold_indices = [test for _, test in splitter.split(np.zeros(len(y)), y_binary)]
+    scores: list[FeatureQuality] = []
+    for j, name in enumerate(names):
+        values = X[:, j]
+        if discrete[j]:
+            ginis = _categorical_fold_ginis(values, y_binary, fold_indices)
+        else:
+            ginis = _numeric_fold_ginis(values, y_binary, fold_indices)
+        if not ginis:
+            continue
+        mean = float(np.mean(ginis))
+        std = float(np.std(ginis))
+        stable = mean - 0.5 * std
+        scores.append(FeatureQuality(j, name, mean, std, stable, len(ginis)))
+    scores.sort(key=lambda score: (score.stable_gini, score.mean_gini), reverse=True)
+    return scores
+
+
+def choose_quality_survivors(
+    quality: list[FeatureQuality],
+    *,
+    max_keep: int,
+    min_stable_gini: float = 0.002,
+) -> set[int]:
+    survivors = [q.index for q in quality if q.stable_gini >= min_stable_gini]
+    return set(survivors[:max_keep])

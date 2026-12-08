@@ -1,32 +1,49 @@
 # Roadmap
 
-## 0.1 alpha.1 — current
+## 0.2.0 alpha.1 — current branch
 
-- semantic risk-role inference;
-- risk feature grammar;
-- analytical cardinality guard;
-- bounded best-first candidate plan;
-- Rust/Rayon transform core;
-- wgpu adapter discovery and dense-kernel foundation;
-- resilient GPU -> CPU fallback;
-- scikit-learn transformer API;
-- native ace-varclus composition;
-- auditor/debugger/approver release gates.
+Performance and temporal core:
 
-## 0.1 alpha.2
+- bounded micro-profile and calibration;
+- time/memory preflight;
+- automatic effort policy;
+- fused temporal core including RSI/trend/acceleration/volatility/momentum/drawdown;
+- quality-first discovery sample;
+- stable categorical encoding;
+- chunked pandas transform;
+- Arrow C-stream transform;
+- Parquet projection + streaming transform;
+- optional metadata-only hybrid planner;
+- native parity tests and stricter CI.
 
-- sampled observed-cardinality estimator;
-- heavy-hitter / rare-level pooling in Rust;
-- OOF binary-target utility score using IV, deviance lift and Gini proxy;
-- stability score across folds/time slices;
-- learned per-family expansion budget;
-- temporal-name parser for L1M/L3M/L6M/L12M contrasts.
+## Next: only after alpha.1 benchmark gates
 
-## 0.2
+Quality:
 
-- Arrow/Polars zero-copy inputs;
-- chunked/streaming transforms;
-- full fused GPU dispatch for dense arithmetic;
-- GPU/CPU break-even calibration cache;
-- supervised cardinality consolidation;
-- monitored feature lineage and drift diagnostics.
+- multivariate incremental contribution tournament;
+- novelty/predictive-redundancy score;
+- group-aware and time-aware inner discovery validation;
+- regression/multiclass ranking.
+
+Temporal candidates:
+
+- threshold frequency/persistence;
+- run lengths;
+- autocorrelation;
+- change-point summaries;
+- cross-series lead/lag.
+
+Execution candidates:
+
+- DataFusion logical-plan backend;
+- Vortex storage/cache backend;
+- Lance iterative random-access cache;
+- fused GPU kernels.
+
+None becomes a default without demonstrating end-to-end benefit over the smaller current core.
+
+## Later
+
+- persistent Feature Memory across experiments;
+- learned deterministic planner priors from past successes/failures;
+- optional external LLM adapter implementations over the existing closed planner contract.

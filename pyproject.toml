@@ -4,13 +4,13 @@ build-backend = "maturin"
 
 [project]
 name = "ace-feature-eng"
-version = "0.1.0a1"
-description = "Risk-first automatic feature engineering with a Rust core, cardinality-aware search, GPU acceleration, and native ace-varclus composition"
+version = "0.2.0a1"
+description = "Performance-first automatic feature discovery with fused temporal mining, Arrow/Parquet execution, optional semantic planning, and native ace-varclus composition"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 authors = [{ name = "Lucas Acebedo" }]
-keywords = ["feature-engineering", "credit-risk", "risk-analytics", "rust", "gpu", "scikit-learn", "feature-synthesis"]
+keywords = ["feature-engineering", "feature-discovery", "time-series", "credit-risk", "rust", "arrow", "parquet", "gpu", "scikit-learn"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "License :: OSI Approved :: MIT License",
@@ -23,6 +23,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
+  "arro3-core>=0.9.1,<1",
   "numpy>=2.5.5,<3",
   "pandas>=3.1.2,<4",
   "scikit-learn>=1.9.1,<2",

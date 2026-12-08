@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import math
 from dataclasses import dataclass
 from typing import Any
@@ -23,18 +22,19 @@ class AutoConfig:
     gpu_min_cells: int = 20_000_000
 
     @classmethod
-    def resolve(cls, rows: int, cols: int) -> "AutoConfig":
+    def resolve(cls, rows: int, cols: int) -> AutoConfig:
         scale = math.ceil(math.sqrt(max(cols, 1)))
-        max_features = min(512, max(96, 64 + 12 * scale))
-        beam_width = min(96, max(24, 16 + 4 * scale))
-        min_cell_rows = min(1_000, max(50, math.ceil(rows * 0.001)))
-        support_cap = max(16, rows // max(1, min_cell_rows)) if rows else 16
-        max_cardinality = min(256, max(16, support_cap))
+        max_features = min(768, max(128, 96 + 16 * scale))
+        beam_width = min(128, max(32, 24 + 4 * scale))
+        min_cell_rows = min(250, max(10, math.ceil(rows * 0.0002)))
+        support_cap = max(64, rows // max(1, min_cell_rows)) if rows else 64
+        max_cardinality = min(4_096, max(128, support_cap))
         return cls(rows, cols, 4, max_features, beam_width, max_cardinality, min_cell_rows)
 
 
 def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
     n = name.lower().replace("-", " ").replace("/", " ").replace("%", " ")
+
     def any_(words: tuple[str, ...]) -> bool:
         return any(w in n for w in words)
 
@@ -79,7 +79,9 @@ def _clean(name: str) -> str:
     return "_".join("".join(ch if ch.isalnum() else " " for ch in name.lower()).split())
 
 
-def _cross_cardinality(roles: list[str], uniques: list[int], cfg: AutoConfig) -> tuple[bool, int, float]:
+def _cross_cardinality(
+    roles: list[str], uniques: list[int], cfg: AutoConfig
+) -> tuple[bool, int, float]:
     def k(role: str, unique: int) -> int:
         if role == "flag":
             return max(1, min(2, unique))
@@ -91,18 +93,19 @@ def _cross_cardinality(roles: list[str], uniques: list[int], cfg: AutoConfig) ->
             return max(1, min(cfg.max_cardinality, unique))
         if role == "identifier":
             return cfg.max_cardinality + 1
-        return max(1, min(16, unique))
+        return max(1, min(32, unique))
 
     est = 1
-    for r, u in zip(roles, uniques, strict=True):
-        est = min(max(cfg.rows, 1), est * k(r, u))
-    budget = min(cfg.max_cardinality, max(1, cfg.rows // max(1, cfg.min_cell_rows)))
+    for role, unique in zip(roles, uniques, strict=True):
+        est = min(max(cfg.rows, 1), est * k(role, unique))
     support = cfg.rows // max(1, est)
-    pressure = est / max(1, budget) * (1 + 0.15 * max(0, len(roles) - 2))
-    return est <= budget and support >= cfg.min_cell_rows, est, pressure
+    pressure = est / max(1, cfg.max_cardinality) * (1 + 0.15 * max(0, len(roles) - 2))
+    return est <= cfg.max_cardinality and support >= cfg.min_cell_rows, est, pressure
 
 
-def plan_feature_specs(names: list[str], roles: list[str], uniques: list[int], rows: int) -> list[dict[str, Any]]:
+def plan_feature_specs(
+    names: list[str], roles: list[str], uniques: list[int], rows: int
+) -> list[dict[str, Any]]:
     cfg = AutoConfig.resolve(rows, len(names))
     specs: list[dict[str, Any]] = []
     amount_like = {"amount", "balance", "limit", "payment", "payment_due", "arrears"}
@@ -129,79 +132,142 @@ def plan_feature_specs(names: list[str], roles: list[str], uniques: list[int], r
         }
 
     def pair_priority(a: str, b: str) -> float:
-        p = {frozenset(("balance", "limit")): 10.0, frozenset(("payment", "balance")): 9.5,
-             frozenset(("payment", "payment_due")): 9.5, frozenset(("arrears", "balance")): 9.0,
-             frozenset(("recency", "status")): 8.5, frozenset(("segment", "status")): 8.5,
-             frozenset(("segment", "recency")): 8.0, frozenset(("segment", "flag")): 7.5,
-             frozenset(("flag", "amount")): 7.5}
-        return p.get(frozenset((a, b)), 1.0)
+        priorities = {
+            frozenset(("balance", "limit")): 10.0,
+            frozenset(("payment", "balance")): 9.5,
+            frozenset(("payment", "payment_due")): 9.5,
+            frozenset(("arrears", "balance")): 9.0,
+            frozenset(("recency", "status")): 8.5,
+            frozenset(("segment", "status")): 8.5,
+            frozenset(("segment", "recency")): 8.0,
+            frozenset(("segment", "flag")): 7.5,
+            frozenset(("flag", "amount")): 7.5,
+        }
+        return priorities.get(frozenset((a, b)), 1.0)
 
     for i in range(len(names)):
         for j in range(i + 1, len(names)):
             a, b = roles[i], roles[j]
-            pr = pair_priority(a, b)
+            priority = pair_priority(a, b)
             if ratio_allowed(a, b) or ratio_allowed(b, a):
                 num, den = (i, j) if ratio_allowed(a, b) else (j, i)
                 specs.extend([
-                    dict(name=f"{_clean(names[num])}_over_{_clean(names[den])}", family="ratios", operator="safe_ratio", inputs=[num, den], depth=2, estimated_cardinality=min(uniques[num], uniques[den]), output_kind="numeric", priority=pr + 1),
-                    dict(name=f"{_clean(names[num])}_minus_{_clean(names[den])}", family="deltas", operator="difference", inputs=[num, den], depth=2, estimated_cardinality=uniques[num] + uniques[den], output_kind="numeric", priority=pr),
+                    dict(name=f"{_clean(names[num])}_over_{_clean(names[den])}", family="ratios", operator="safe_ratio", inputs=[num, den], depth=2, estimated_cardinality=min(uniques[num], uniques[den]), output_kind="numeric", priority=priority + 1),
+                    dict(name=f"{_clean(names[num])}_minus_{_clean(names[den])}", family="deltas", operator="difference", inputs=[num, den], depth=2, estimated_cardinality=uniques[num] + uniques[den], output_kind="numeric", priority=priority),
                 ])
-            if all(r in cat_like | {"recency", "tenure"} for r in (a, b)):
+            if all(role in cat_like | {"recency", "tenure"} for role in (a, b)):
                 ok, est, pressure = _cross_cardinality([a, b], [uniques[i], uniques[j]], cfg)
                 if ok:
-                    specs.append(dict(name=f"{_clean(names[i])}_x_{_clean(names[j])}", family="controlled_cross", operator="cross_hash", inputs=[i, j], depth=2, estimated_cardinality=est, output_kind="category_code", priority=pr - pressure))
+                    specs.append(dict(name=f"{_clean(names[i])}_x_{_clean(names[j])}", family="controlled_cross", operator="cross_hash", inputs=[i, j], depth=2, estimated_cardinality=est, output_kind="category_code", priority=priority - pressure))
             if (a == "flag" and b in amount_like) or (b == "flag" and a in amount_like):
                 specs.append(dict(name=f"{_clean(names[i])}_times_{_clean(names[j])}", family="amount_flag", operator="product", inputs=[i, j], depth=2, estimated_cardinality=min(max(rows, 1), uniques[i] * uniques[j]), output_kind="numeric", priority=7.5))
 
-    amounts = [i for i, r in enumerate(roles) if r in amount_like]
-    flags = [i for i, r in enumerate(roles) if r == "flag"]
-    recencies = [i for i, r in enumerate(roles) if r in {"recency", "tenure"}]
-    segments = [i for i, r in enumerate(roles) if r == "segment"]
-    for a in amounts[: min(8, cfg.beam_width)]:
-        for f in flags[:4]:
-            for r in recencies[:4]:
-                for g in segments[:4]:
+    amounts = [i for i, role in enumerate(roles) if role in amount_like]
+    flags = [i for i, role in enumerate(roles) if role == "flag"]
+    recencies = [i for i, role in enumerate(roles) if role in {"recency", "tenure"}]
+    segments = [i for i, role in enumerate(roles) if role == "segment"]
+    for amount in amounts[: min(8, cfg.beam_width)]:
+        for flag in flags[:4]:
+            for recency in recencies[:4]:
+                for segment in segments[:4]:
                     ok, est, pressure = _cross_cardinality(
                         ["category", "flag", "category", "segment"],
-                        [4, min(2, uniques[f]), 4, min(8, uniques[g])],
+                        [4, min(2, uniques[flag]), 4, min(8, uniques[segment])],
                         cfg,
                     )
                     if ok:
                         specs.append(dict(
-                            name=f"{_clean(names[a])}_x_{_clean(names[f])}_x_{_clean(names[r])}_x_{_clean(names[g])}",
-                            family="risk_composite", operator="cross_hash", inputs=[a, f, r, g],
-                            depth=4, estimated_cardinality=est, output_kind="category_code",
+                            name=f"{_clean(names[amount])}_x_{_clean(names[flag])}_x_{_clean(names[recency])}_x_{_clean(names[segment])}",
+                            family="risk_composite",
+                            operator="cross_hash",
+                            inputs=[amount, flag, recency, segment],
+                            depth=4,
+                            estimated_cardinality=est,
+                            output_kind="category_code",
                             priority=9.0 - pressure,
                         ))
 
-    specs.sort(key=lambda s: s["priority"], reverse=True)
+    specs.sort(key=lambda spec: spec["priority"], reverse=True)
     return specs[: cfg.max_features]
 
 
-def _encode_frame(frame: pd.DataFrame) -> tuple[np.ndarray, list[int], dict[str, dict[int, Any]]]:
+_FNV_OFFSET = 0xCBF29CE484222325
+_FNV_PRIME = 0x100000001B3
+_CODE_MASK = (1 << 52) - 1
+
+
+def _stable_string_code(value: str) -> float:
+    state = _FNV_OFFSET
+    for byte in value.encode("utf-8"):
+        state ^= byte
+        state = (state * _FNV_PRIME) & ((1 << 64) - 1)
+    return float(state & _CODE_MASK)
+
+
+def _encode_frame(
+    frame: pd.DataFrame,
+) -> tuple[np.ndarray, list[int], dict[str, dict[int, Any]]]:
+    """Encode a bounded frame deterministically for native/reference execution.
+
+    Numeric values stay numeric, booleans become 0/1, and other scalar values use
+    a stable 52-bit FNV-1a code. Unlike per-frame factorization this cannot silently
+    change category codes between fit and transform. Missing values remain NaN.
+    """
     cols: list[np.ndarray] = []
     uniques: list[int] = []
     maps: dict[str, dict[int, Any]] = {}
     for name in frame.columns:
-        s = frame[name]
-        uniques.append(int(s.nunique(dropna=True)))
-        if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
-            cols.append(pd.to_numeric(s, errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan))
-        else:
-            codes, cats = pd.factorize(s.astype("string"), sort=True, use_na_sentinel=True)
-            arr = codes.astype(np.float64)
-            arr[codes < 0] = np.nan
+        series = frame[name]
+        uniques.append(int(series.nunique(dropna=True)))
+        if pd.api.types.is_bool_dtype(series):
+            string_values = series.astype("boolean")
+            arr = string_values.to_numpy(dtype=np.float64, na_value=np.nan)
             cols.append(arr)
-            maps[name] = {i: value for i, value in enumerate(cats.tolist())}
-    return np.column_stack(cols) if cols else np.empty((len(frame), 0)), uniques, maps
+        elif pd.api.types.is_numeric_dtype(series):
+            cols.append(pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan))
+        else:
+            values = series.astype("string")
+            arr = np.empty(len(values), dtype=np.float64)
+            is_missing = values.isna().to_numpy()
+            arr[is_missing] = np.nan
+            present = np.flatnonzero(~is_missing)
+            if present.size:
+                encoded = [_stable_string_code(str(values.iloc[i])) for i in present]
+                arr[present] = encoded
+            cols.append(arr)
+    matrix = np.column_stack(cols) if cols else np.empty((len(frame), 0))
+    return matrix, uniques, maps
+
+
+def _splitmix64(value: int) -> int:
+    value = (value + 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
+    value = ((value ^ (value >> 30)) * 0xBF58476D1CE4E5B9) & ((1 << 64) - 1)
+    value = ((value ^ (value >> 27)) * 0x94D049BB133111EB) & ((1 << 64) - 1)
+    return value ^ (value >> 31)
+
+
+def _cross_bucket(value: float, bins: int = 16) -> int:
+    if not np.isfinite(value):
+        return bins
+    if value <= 0.0:
+        return 0
+    return min(int(np.floor(np.log1p(value) * np.log2(np.e))), bins - 1)
 
 
 def _cross_hash(values: np.ndarray) -> np.ndarray:
     result = np.empty(values.shape[0], dtype=np.float64)
     for i, row in enumerate(values):
-        h = hashlib.blake2b(digest_size=8, person=b"aceFEng")
-        h.update(np.asarray(row, dtype=np.float64).tobytes())
-        result[i] = int.from_bytes(h.digest(), "little") & ((1 << 52) - 1)
+        state = 0xA0761D6478BD642F
+        for position, current in enumerate(row):
+            if np.isfinite(current):
+                bits = int(np.float64(current).view(np.uint64))
+                rotation = (position * 7) % 64
+                rotated = ((bits << rotation) | (bits >> ((64 - rotation) % 64))) & ((1 << 64) - 1)
+                token = _cross_bucket(abs(float(current)), 16) ^ rotated
+            else:
+                token = 0xDEADBEEFCAFEBABE
+            state = _splitmix64(state ^ token ^ position)
+        result[i] = float(state & _CODE_MASK)
     return result
 
 

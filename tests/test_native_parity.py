@@ -1,0 +1,53 @@
+import importlib.util
+import json
+
+import numpy as np
+import pytest
+
+from ace_feature_eng import _reference
+from ace_feature_eng.temporal import TemporalGroup, transform_temporal_reference
+
+native_available = importlib.util.find_spec("ace_feature_eng._native") is not None
+pytestmark = pytest.mark.skipif(not native_available, reason="native extension not installed")
+
+
+def native():
+    from ace_feature_eng import _native
+
+    return _native
+
+
+def test_native_cross_hash_matches_reference():
+    matrix = np.asarray([[1.0, 2.0], [3.0, np.nan], [5.0, 6.0]], dtype=np.float64)
+    specs = [
+        {
+            "name": "x",
+            "family": "controlled_cross",
+            "operator": "cross_hash",
+            "inputs": [0, 1],
+            "depth": 2,
+            "estimated_cardinality": 10,
+            "output_kind": "category_code",
+            "priority": 1.0,
+        }
+    ]
+    expected = _reference.transform_reference(matrix, specs)
+    actual = np.asarray(native().transform_cpu(matrix, json.dumps(specs)))
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_native_temporal_matches_reference_with_missing_values():
+    matrix = np.asarray(
+        [
+            [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            [6.0, np.nan, 4.0, 3.0, 2.0, 1.0],
+            [4.0, 4.0, 4.0, 4.0, 4.0, 4.0],
+        ],
+        dtype=np.float64,
+    )
+    groups = [TemporalGroup("balance", tuple(range(6)), (6, 5, 4, 3, 2, 1))]
+    expected = transform_temporal_reference(matrix, groups)
+    actual = np.asarray(
+        native().transform_temporal_cpu(matrix, json.dumps([groups[0].as_dict()]))
+    )
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12, equal_nan=True)
