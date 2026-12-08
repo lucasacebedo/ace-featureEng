@@ -14,35 +14,38 @@ class RiskDataset:
 
 
 RISK_DATASETS: tuple[RiskDataset, ...] = (
-    RiskDataset("german_credit", 31, "German Credit", positive_label="bad"),
-    RiskDataset("credit_approval", 29, "Credit Approval"),
-    RiskDataset("taiwan_default", 42477, "Default of Credit Card Clients", positive_label=1),
-    RiskDataset("give_me_some_credit", 43978, "Give Me Some Credit", positive_label=1),
-    RiskDataset("credit_risk_dataset", 43454, "Credit Risk Dataset", positive_label=1),
-    RiskDataset("home_credit_main", 45567, "Home Credit Default Risk - main table", positive_label=1),
-    RiskDataset("heloc", 45026, "Home Equity Line of Credit", positive_label="Bad"),
+    RiskDataset("german_credit", 31, "German Credit", positive_label="bad", target="class"),
+    RiskDataset("credit_approval", 29, "Credit Approval", target="class"),
+    RiskDataset("taiwan_default", 42477, "Default of Credit Card Clients", positive_label=1, target="y"),
+    RiskDataset("give_me_some_credit", 43978, "Give Me Some Credit", positive_label=1, target="SeriousDlqin2yrs"),
+    RiskDataset("credit_risk_dataset", 43454, "Credit Risk Dataset", positive_label=1, target="loan_status"),
+    RiskDataset("home_credit_main", 45567, "Home Credit Default Risk - main table", positive_label=1, target="TARGET"),
+    RiskDataset("heloc", 45026, "Home Equity Line of Credit", positive_label="Bad", target="RiskPerformance"),
     RiskDataset(
         "polish_bankruptcy_5y",
         42987,
         "Polish Companies Bankruptcy - 5 year",
         positive_label=1,
+        target="class",
         domain="corporate_risk",
     ),
-    RiskDataset("vehicle_loan_default", 46430, "Vehicle Loan Default Prediction", positive_label=1),
+    RiskDataset("vehicle_loan_default", 46430, "Vehicle Loan Default Prediction", positive_label=1, target="loan_default"),
     RiskDataset(
         "german_credit_onehot",
         46421,
         "German Credit - expanded categorical representation",
         positive_label=0,
+        target="creditability",
     ),
     RiskDataset(
         "bank_customer_churn",
         43390,
         "Bank Customer Churn",
         positive_label=1,
+        target="Exited",
         domain="bank_risk_analytics",
     ),
-    RiskDataset("australian_credit", 40509, "Australian Credit Approval", positive_label=-1),
+    RiskDataset("australian_credit", 40509, "Australian Credit Approval", positive_label=-1, target="Y"),
 )
 
 
