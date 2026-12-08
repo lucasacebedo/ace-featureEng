@@ -68,17 +68,20 @@ fn transform_cpu<'py>(
     let shape = x.shape();
     let rows = shape[0];
     let cols = shape[1];
-    // NumPy may hand us C-contiguous, Fortran-contiguous, or arbitrary
-    // strided views.  Normalize once at the FFI boundary so the native kernels
-    // always see row-major contiguous memory and never fail because of layout.
+    // Borrow ordinary C-contiguous NumPy buffers without copying. Only
+    // normalize Fortran-contiguous or arbitrarily strided views.
     let view = x.as_array();
-    let owned = view.as_standard_layout().into_owned();
-    let data = owned
-        .as_slice()
-        .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
     let specs: Vec<types::FeatureSpec> = serde_json::from_str(specs_json)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let result = py.detach(|| cpu::transform(data, rows, cols, &specs));
+    let result = if let Some(data) = view.as_slice() {
+        py.detach(|| cpu::transform(data, rows, cols, &specs))
+    } else {
+        let owned = view.as_standard_layout().into_owned();
+        let data = owned
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
+        py.detach(|| cpu::transform(data, rows, cols, &specs))
+    };
     let array = numpy::ndarray::Array2::from_shape_vec((rows, specs.len()), result)
         .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
     Ok(array.into_pyarray(py))
@@ -93,18 +96,20 @@ fn transform_temporal_cpu<'py>(
     let shape = x.shape();
     let rows = shape[0];
     let cols = shape[1];
-    // NumPy may hand us C-contiguous, Fortran-contiguous, or arbitrary
-    // strided views.  Normalize once at the FFI boundary so the native kernels
-    // always see row-major contiguous memory and never fail because of layout.
+    // Same zero-copy C-layout fast path as transform_cpu.
     let view = x.as_array();
-    let owned = view.as_standard_layout().into_owned();
-    let data = owned
-        .as_slice()
-        .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
     let groups: Vec<temporal::TemporalGroupSpec> = serde_json::from_str(groups_json)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let output_width = groups.len() * temporal::TEMPORAL_METRIC_COUNT;
-    let result = py.detach(|| temporal::transform(data, rows, cols, &groups));
+    let result = if let Some(data) = view.as_slice() {
+        py.detach(|| temporal::transform(data, rows, cols, &groups))
+    } else {
+        let owned = view.as_standard_layout().into_owned();
+        let data = owned
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
+        py.detach(|| temporal::transform(data, rows, cols, &groups))
+    };
     let array = numpy::ndarray::Array2::from_shape_vec((rows, output_width), result)
         .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
     Ok(array.into_pyarray(py))
