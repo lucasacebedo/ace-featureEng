@@ -113,16 +113,18 @@ def plan_feature_specs(
 
     for i, role in enumerate(roles):
         base = _clean(names[i])
-        if role in {"amount", "balance", "arrears"}:
-            specs.append(dict(name=f"{base}_signed_log1p", family="shape", operator="signed_log1p", inputs=[i], depth=1, estimated_cardinality=uniques[i], output_kind="numeric", priority=5.0))
-        if role in amount_like | {"count", "status", "recency"}:
+        if role in {"amount", "balance", "arrears", "numeric"}:
+            priority = 5.0 if role != "numeric" else 3.2
+            specs.append(dict(name=f"{base}_signed_log1p", family="shape", operator="signed_log1p", inputs=[i], depth=1, estimated_cardinality=uniques[i], output_kind="numeric", priority=priority))
+        if role in amount_like | {"count", "status", "recency", "numeric"}:
             specs.append(dict(name=f"{base}_missing", family="missingness", operator="missing_flag", inputs=[i], depth=1, estimated_cardinality=2, output_kind="flag", priority=4.0))
         if role in {"recency", "tenure"}:
             specs.append(dict(name=f"{base}_bucket", family="recency", operator="recency_bucket", inputs=[i], depth=1, estimated_cardinality=cfg.recency_bins, output_kind="category_code", priority=7.0))
         if role == "status":
             specs.append(dict(name=f"{base}_severity", family="delinquency", operator="severity_bucket", inputs=[i], depth=1, estimated_cardinality=cfg.status_bins, output_kind="category_code", priority=8.0))
-        if role in amount_like | {"count", "status"}:
-            specs.append(dict(name=f"{base}_positive", family="flags", operator="positive_flag", inputs=[i], depth=1, estimated_cardinality=2, output_kind="flag", priority=3.0))
+        if role in amount_like | {"count", "status", "numeric"}:
+            priority = 3.0 if role != "numeric" else 2.8
+            specs.append(dict(name=f"{base}_positive", family="flags", operator="positive_flag", inputs=[i], depth=1, estimated_cardinality=2, output_kind="flag", priority=priority))
 
     def ratio_allowed(a: str, b: str) -> bool:
         return (a, b) in {
@@ -161,6 +163,17 @@ def plan_feature_specs(
                     specs.append(dict(name=f"{_clean(names[i])}_x_{_clean(names[j])}", family="controlled_cross", operator="cross_hash", inputs=[i, j], depth=2, estimated_cardinality=est, output_kind="category_code", priority=priority - pressure))
             if (a == "flag" and b in amount_like) or (b == "flag" and a in amount_like):
                 specs.append(dict(name=f"{_clean(names[i])}_times_{_clean(names[j])}", family="amount_flag", operator="product", inputs=[i, j], depth=2, estimated_cardinality=min(max(rows, 1), uniques[i] * uniques[j]), output_kind="numeric", priority=7.5))
+            if a == "numeric" and b == "numeric":
+                token = i * 1315423911 + j * 2654435761
+                spread = (token & 1023) / 1023.0
+                priority = 3.0 + 0.15 * spread
+                choice = token % 3
+                if choice == 0:
+                    specs.append(dict(name=f"{_clean(names[i])}_minus_{_clean(names[j])}", family="generic_delta", operator="difference", inputs=[i, j], depth=2, estimated_cardinality=min(max(rows, 1), uniques[i] + uniques[j]), output_kind="numeric", priority=priority))
+                elif choice == 1:
+                    specs.append(dict(name=f"{_clean(names[i])}_over_{_clean(names[j])}", family="generic_ratio", operator="safe_ratio", inputs=[i, j], depth=2, estimated_cardinality=min(uniques[i], uniques[j]), output_kind="numeric", priority=priority))
+                else:
+                    specs.append(dict(name=f"{_clean(names[i])}_times_{_clean(names[j])}", family="generic_product", operator="product", inputs=[i, j], depth=2, estimated_cardinality=min(max(rows, 1), uniques[i] * uniques[j]), output_kind="numeric", priority=priority))
 
     amounts = [i for i, role in enumerate(roles) if role in amount_like]
     flags = [i for i, role in enumerate(roles) if role == "flag"]
@@ -202,6 +215,54 @@ def _stable_string_code(value: str) -> float:
         state ^= byte
         state = (state * _FNV_PRIME) & ((1 << 64) - 1)
     return float(state & _CODE_MASK)
+
+
+def _matrix_only(frame: pd.DataFrame) -> np.ndarray:
+    """Encode values without recomputing cardinalities."""
+    if frame.shape[1] == 0:
+        return np.empty((len(frame), 0), dtype=np.float64)
+    if all(
+        pd.api.types.is_numeric_dtype(frame[name])
+        and not pd.api.types.is_bool_dtype(frame[name])
+        for name in frame.columns
+    ):
+        return frame.to_numpy(dtype=np.float64, copy=False)
+    matrix = np.empty((len(frame), frame.shape[1]), dtype=np.float64)
+    numeric_positions = [
+        j
+        for j, name in enumerate(frame.columns)
+        if pd.api.types.is_numeric_dtype(frame[name])
+        and not pd.api.types.is_bool_dtype(frame[name])
+    ]
+    numeric_position_set = set(numeric_positions)
+    if numeric_positions:
+        numeric_frame = frame.iloc[:, numeric_positions]
+        matrix[:, numeric_positions] = numeric_frame.to_numpy(
+            dtype=np.float64,
+            copy=False,
+            na_value=np.nan,
+        )
+
+    for j, name in enumerate(frame.columns):
+        if j in numeric_position_set:
+            continue
+        series = frame[name]
+        if pd.api.types.is_bool_dtype(series):
+            matrix[:, j] = series.astype("boolean").to_numpy(
+                dtype=np.float64,
+                na_value=np.nan,
+            )
+        else:
+            values = series.astype("string")
+            missing = values.isna().to_numpy()
+            column = matrix[:, j]
+            column[missing] = np.nan
+            present = np.flatnonzero(~missing)
+            if present.size:
+                column[present] = [
+                    _stable_string_code(str(values.iloc[i])) for i in present
+                ]
+    return matrix
 
 
 def _encode_frame(

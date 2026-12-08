@@ -65,7 +65,10 @@ pub fn plan(
     for (index, role) in roles.iter().copied().enumerate() {
         if matches!(
             role,
-            SemanticRole::Amount | SemanticRole::Balance | SemanticRole::Arrears
+            SemanticRole::Amount
+                | SemanticRole::Balance
+                | SemanticRole::Arrears
+                | SemanticRole::Numeric
         ) {
             candidates.push(FeatureSpec {
                 name: format!("{}_signed_log1p", clean(&names[index])),
@@ -75,7 +78,11 @@ pub fn plan(
                 depth: 1,
                 estimated_cardinality: unique_counts[index],
                 output_kind: OutputKind::Numeric,
-                priority: 5.0,
+                priority: if role == SemanticRole::Numeric {
+                    3.2
+                } else {
+                    5.0
+                },
             });
         }
         if matches!(
@@ -87,6 +94,7 @@ pub fn plan(
                 | SemanticRole::Recency
                 | SemanticRole::Count
                 | SemanticRole::Status
+                | SemanticRole::Numeric
         ) {
             candidates.push(FeatureSpec {
                 name: format!("{}_missing", clean(&names[index])),
@@ -123,7 +131,12 @@ pub fn plan(
                 priority: 8.0,
             });
         }
-        if role.is_amount_like() || matches!(role, SemanticRole::Count | SemanticRole::Status) {
+        if role.is_amount_like()
+            || matches!(
+                role,
+                SemanticRole::Count | SemanticRole::Status | SemanticRole::Numeric
+            )
+        {
             candidates.push(FeatureSpec {
                 name: format!("{}_positive", clean(&names[index])),
                 family: "flags".to_string(),
@@ -132,7 +145,11 @@ pub fn plan(
                 depth: 1,
                 estimated_cardinality: 2,
                 output_kind: OutputKind::Flag,
-                priority: 3.0,
+                priority: if role == SemanticRole::Numeric {
+                    2.8
+                } else {
+                    3.0
+                },
             });
         }
     }
@@ -206,6 +223,59 @@ pub fn plan(
                         priority: base_priority - decision.pressure,
                     });
                 }
+            }
+
+            if left == SemanticRole::Numeric && right == SemanticRole::Numeric {
+                let token = (left_index as u64).wrapping_mul(1_315_423_911)
+                    + (right_index as u64).wrapping_mul(2_654_435_761);
+                let spread = (token & 1023) as f64 / 1023.0;
+                let priority = 3.0 + 0.15 * spread;
+                let (name, family, operator, estimated_cardinality) = match token % 3 {
+                    0 => (
+                        format!(
+                            "{}_minus_{}",
+                            clean(&names[left_index]),
+                            clean(&names[right_index])
+                        ),
+                        "generic_delta".to_string(),
+                        Operator::Difference,
+                        unique_counts[left_index]
+                            .saturating_add(unique_counts[right_index])
+                            .min(cfg.rows.max(1)),
+                    ),
+                    1 => (
+                        format!(
+                            "{}_over_{}",
+                            clean(&names[left_index]),
+                            clean(&names[right_index])
+                        ),
+                        "generic_ratio".to_string(),
+                        Operator::SafeRatio,
+                        unique_counts[left_index].min(unique_counts[right_index]),
+                    ),
+                    _ => (
+                        format!(
+                            "{}_times_{}",
+                            clean(&names[left_index]),
+                            clean(&names[right_index])
+                        ),
+                        "generic_product".to_string(),
+                        Operator::Product,
+                        unique_counts[left_index]
+                            .saturating_mul(unique_counts[right_index])
+                            .min(cfg.rows.max(1)),
+                    ),
+                };
+                candidates.push(FeatureSpec {
+                    name,
+                    family,
+                    operator,
+                    inputs: vec![left_index, right_index],
+                    depth: 2,
+                    estimated_cardinality,
+                    output_kind: OutputKind::Numeric,
+                    priority,
+                });
             }
 
             let amount_flag_pair = (left == SemanticRole::Flag && right.is_amount_like())

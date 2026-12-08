@@ -369,7 +369,7 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         else:
             calibration_frame = frame.iloc[:calibration_rows]
 
-        calibration_matrix, _, _ = _reference._encode_frame(calibration_frame)
+        calibration_matrix = _reference._matrix_only(calibration_frame)
         estimates = self._estimate_options(
             calibration_matrix,
             len(frame),
@@ -452,7 +452,7 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 min(policy.discovery_rows, len(frame)),
                 random_state=self.random_state,
             )
-            discovery_matrix, _, _ = _reference._encode_frame(frame.iloc[sample_idx])
+            discovery_matrix = _reference._matrix_only(frame.iloc[sample_idx])
             discovered, discovered_names = self._execute_matrix(
                 discovery_matrix, specs, temporal_groups
             )
@@ -502,7 +502,7 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         ] + self.temporal_output_names_
 
         calibration_rows = min(len(frame), 2_048)
-        calibration_matrix, _, _ = _reference._encode_frame(
+        calibration_matrix = _reference._matrix_only(
             frame.iloc[:calibration_rows]
         )
         t0 = time.perf_counter()
@@ -645,7 +645,7 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         )
         for start in range(0, len(frame), chunk_rows):
             stop = min(start + chunk_rows, len(frame))
-            matrix, _, _ = _reference._encode_frame(frame.iloc[start:stop])
+            matrix = _reference._matrix_only(frame.iloc[start:stop])
             generated[start:stop] = self._execute_selected(matrix)
 
         generated_frame = pd.DataFrame(

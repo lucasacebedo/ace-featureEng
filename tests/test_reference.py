@@ -2,7 +2,14 @@ import numpy as np
 import pandas as pd
 
 from ace_feature_eng import AceFeatureEngineer
-from ace_feature_eng._reference import AutoConfig, _cross_cardinality, infer_role
+from ace_feature_eng._reference import (
+    AutoConfig,
+    _cross_cardinality,
+    _encode_frame,
+    _matrix_only,
+    infer_role,
+    plan_feature_specs,
+)
 
 
 def sample_frame(n=2000):
@@ -73,3 +80,25 @@ def test_four_way_risk_composite_is_possible_when_support_allows():
     uniques = [50000, 2, 365, 12]
     specs = plan_feature_specs(names, roles, uniques, rows=100_000)
     assert any(s["family"] == "risk_composite" and len(s["inputs"]) == 4 for s in specs)
+
+
+def test_generic_numeric_names_generate_bounded_features():
+    names = [f"Attr{i}" for i in range(1, 65)]
+    roles = ["numeric"] * len(names)
+    uniques = [5000] * len(names)
+    specs = plan_feature_specs(names, roles, uniques, rows=5910)
+    families = {spec["family"] for spec in specs}
+    assert specs
+    assert {"generic_delta", "generic_ratio", "generic_product"} <= families
+    assert len(specs) <= AutoConfig.resolve(5910, 64).max_features
+
+
+def test_matrix_only_matches_full_encoder_for_mixed_frame():
+    frame = pd.DataFrame({
+        "x": [1.0, 2.0, np.nan],
+        "flag": pd.Series([True, False, None], dtype="boolean"),
+        "segment": ["a", "b", None],
+    })
+    expected, _, _ = _encode_frame(frame)
+    actual = _matrix_only(frame)
+    np.testing.assert_allclose(actual, expected, equal_nan=True)

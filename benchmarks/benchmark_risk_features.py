@@ -35,8 +35,12 @@ def synthetic(rows: int, seed: int = 42) -> pd.DataFrame:
 def run(rows: int, backend: str) -> dict:
     X = synthetic(rows)
     eng = AceFeatureEngineer(backend=backend, keep_original=False)
-    t0 = time.perf_counter(); eng.fit(X); fit_s = time.perf_counter() - t0
-    t0 = time.perf_counter(); out = eng.transform(X); transform_s = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    eng.fit(X)
+    fit_s = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    out = eng.transform(X)
+    transform_s = time.perf_counter() - t0
     return {
         "rows": rows, "input_features": X.shape[1], "generated_features": out.shape[1],
         "fit_seconds": fit_s, "transform_seconds": transform_s,

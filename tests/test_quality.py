@@ -68,3 +68,16 @@ def test_ranker_adapts_fold_count_to_rare_event_support():
     assert quality
     assert quality[0].name == "signal"
     assert quality[0].valid_folds <= 2
+
+
+def test_rank_sum_gini_matches_sklearn_auc_with_ties():
+    from sklearn.metrics import roc_auc_score
+
+    from ace_feature_eng.quality import _abs_gini_rank_sum
+
+    rng = np.random.default_rng(123)
+    y = rng.integers(0, 2, 500)
+    score = np.round(rng.normal(size=500), 1)
+    expected = abs(2.0 * roc_auc_score(y, score) - 1.0)
+    actual = _abs_gini_rank_sum(y, score)
+    assert abs(actual - expected) < 1e-12

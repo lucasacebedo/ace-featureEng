@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold
 
 
@@ -59,6 +58,35 @@ def stratified_sample_indices(
     return out[:max_rows]
 
 
+def _abs_gini_rank_sum(y_binary: np.ndarray, score: np.ndarray) -> float:
+    """Exact absolute binary Gini using Mann-Whitney rank sum.
+
+    Avoids sklearn estimator validation/dispatch in the candidate hot loop while
+    preserving average-rank handling for ties.
+    """
+    y = np.asarray(y_binary, dtype=np.int8)
+    values = np.asarray(score, dtype=np.float64)
+    n_pos = int(y.sum())
+    n_neg = int(len(y) - n_pos)
+    if n_pos == 0 or n_neg == 0:
+        raise ValueError("both binary classes are required")
+    order = np.argsort(values, kind="mergesort")
+    sorted_values = values[order]
+    sorted_y = y[order]
+    starts = np.r_[
+        0,
+        np.flatnonzero(sorted_values[1:] != sorted_values[:-1]) + 1,
+    ]
+    counts = np.diff(np.r_[starts, len(values)])
+    positive_counts = np.add.reduceat(sorted_y, starts)
+    average_ranks = starts + 0.5 * (counts + 1.0)
+    positive_rank_sum = float(positive_counts @ average_ranks)
+    auc = (
+        positive_rank_sum - n_pos * (n_pos + 1) / 2.0
+    ) / (n_pos * n_neg)
+    return abs(2.0 * float(auc) - 1.0)
+
+
 def _numeric_fold_ginis(
     values: np.ndarray, y_binary: np.ndarray, fold_indices: list[np.ndarray]
 ) -> list[float]:
@@ -73,10 +101,9 @@ def _numeric_fold_ginis(
         if np.nanmax(x_valid) - np.nanmin(x_valid) <= 1e-12:
             continue
         try:
-            auc = float(roc_auc_score(y_fold[finite], x_valid))
+            ginis.append(_abs_gini_rank_sum(y_fold[finite], x_valid))
         except ValueError:
             continue
-        ginis.append(abs(2.0 * auc - 1.0))
     return ginis
 
 
@@ -115,10 +142,11 @@ def _categorical_fold_ginis(
         train_bad = global_bad - test_bad
         lookup = (train_bad + smoothing * prior) / (train_count + smoothing)
         try:
-            auc = float(roc_auc_score(y_binary[valid_test], lookup[test_codes]))
+            ginis.append(
+                _abs_gini_rank_sum(y_binary[valid_test], lookup[test_codes])
+            )
         except ValueError:
             continue
-        ginis.append(abs(2.0 * auc - 1.0))
     return ginis
 
 

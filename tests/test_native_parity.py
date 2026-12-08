@@ -51,3 +51,13 @@ def test_native_temporal_matches_reference_with_missing_values():
         native().transform_temporal_cpu(matrix, json.dumps([groups[0].as_dict()]))
     )
     np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+def test_native_generic_grammar_matches_reference_shape():
+    names = [f"Attr{i}" for i in range(1, 65)]
+    roles = ["numeric"] * len(names)
+    uniques = [5000] * len(names)
+    expected = _reference.plan_feature_specs(names, roles, uniques, rows=5910)
+    actual = json.loads(native().plan_feature_specs(names, roles, uniques, 5910))
+    assert [item["name"] for item in actual] == [item["name"] for item in expected]
+    assert [item["family"] for item in actual] == [item["family"] for item in expected]

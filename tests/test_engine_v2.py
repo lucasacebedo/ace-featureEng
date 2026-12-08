@@ -94,13 +94,13 @@ def test_preview_encodes_only_micro_sample(monkeypatch):
         }
     )
     seen = []
-    original = _reference._encode_frame
+    original = _reference._matrix_only
 
     def wrapped(part):
         seen.append(len(part))
         return original(part)
 
-    monkeypatch.setattr(_reference, "_encode_frame", wrapped)
+    monkeypatch.setattr(_reference, "_matrix_only", wrapped)
     AceFeatureEngineer(backend="python").preview(frame)
     assert seen
     assert max(seen) <= 2_048

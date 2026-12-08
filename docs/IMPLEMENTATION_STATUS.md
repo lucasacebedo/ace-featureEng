@@ -1,4 +1,13 @@
-# Implementation status — 0.2.0a1
+# Implementation status — 0.3.0a1
+
+## 0.3 generic mining and wide-table hot path
+
+- Opaque numeric schemas such as `Attr1...AttrN` now receive a bounded generic grammar instead of producing no derived features.
+- Generic hypotheses include signed-log shape, missing/positive flags, and a distributed budget of pairwise delta/ratio/product candidates.
+- Candidate explosion remains bounded; discovery-sample OOF quality ranking decides which hypotheses reach full-data execution.
+- Transform/calibration paths no longer recompute cardinalities they do not consume.
+- Mixed wide tables batch-convert numeric columns rather than dispatching each numeric column independently.
+- Binary discovery Gini uses an exact vectorized rank-sum implementation instead of repeated sklearn metric dispatch.
 
 ## Implemented
 

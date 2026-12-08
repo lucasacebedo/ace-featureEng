@@ -9,23 +9,24 @@ import subprocess
 import sys
 import time
 import warnings
+from collections.abc import Iterable
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import numpy as np
 import openml
 import pandas as pd
 import psutil
 import truststore
+from risk_datasets import DATASETS_BY_KEY, RISK_DATASETS, RiskDataset
 from sklearn.metrics import roc_auc_score, roc_curve
 from sklearn.model_selection import train_test_split
+from varclus_ace import VarClusACE
+from varclus_ace import native_available as varclus_native_available
 
 from ace_feature_eng import AceFeatureEngineer, ComputationBudgetExceeded
-from varclus_ace import VarClusACE, native_available as varclus_native_available
-
-from risk_datasets import DATASETS_BY_KEY, RISK_DATASETS, RiskDataset
 
 
 truststore.inject_into_ssl()
@@ -47,7 +48,7 @@ def _safe_sysctl(name: str) -> str | None:
 def system_info() -> dict[str, Any]:
     vm = psutil.virtual_memory()
     return {
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "timestamp_utc": datetime.now(UTC).isoformat(),
         "platform": platform.platform(),
         "machine": platform.machine(),
         "processor": platform.processor(),
@@ -613,7 +614,7 @@ def main() -> int:
             raise SystemExit(f"Unknown dataset keys: {unknown}; available: {keys}")
         keys = requested
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     output_dir = args.output_dir or (Path(__file__).parent / "results" / timestamp)
     output_dir.mkdir(parents=True, exist_ok=True)
 
