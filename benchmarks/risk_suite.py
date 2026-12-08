@@ -441,12 +441,20 @@ def benchmark_one(
         record[f"fe_internal_fit_{key}_seconds"] = float(value)
     for key, value in fe_train_internal.items():
         if isinstance(value, (int, float)):
-            suffix = "seconds" if key not in {"rows", "chunks"} else key
-            record[f"fe_internal_train_{key}_{suffix}"] = value
+            metric = (
+                f"fe_internal_train_{key}_seconds"
+                if key not in {"rows", "chunks"}
+                else f"fe_internal_train_{key}"
+            )
+            record[metric] = value
     for key, value in fe_test_internal.items():
         if isinstance(value, (int, float)):
-            suffix = "seconds" if key not in {"rows", "chunks"} else key
-            record[f"fe_internal_test_{key}_{suffix}"] = value
+            metric = (
+                f"fe_internal_test_{key}_seconds"
+                if key not in {"rows", "chunks"}
+                else f"fe_internal_test_{key}"
+            )
+            record[metric] = value
 
     record.update(summarise_quality(generated_quality, "fe_generated"))
     raw_top10 = record.get("raw_top10_mean_gini")
@@ -703,9 +711,11 @@ def main() -> int:
     print(f"Results: {output_dir.resolve()}")
 
     ok_count = int((results_frame.get("status") == "ok").sum())
-    if ok_count < 10:
+    expected_count = len(keys)
+    if ok_count < expected_count:
         print(
-            f"WARNING: only {ok_count} datasets completed successfully; inspect datasets.csv.",
+            f"WARNING: only {ok_count} of {expected_count} requested datasets completed "
+            "successfully; inspect datasets.csv.",
             file=sys.stderr,
         )
         return 2
