@@ -45,8 +45,8 @@ def main() -> int:
     strict_ci = os.environ.get("ACE_STRICT_CI") == "1"
     checks = [
         run([sys.executable, "-m", "pytest", "-q"]),
-        run([sys.executable, "-m", "compileall", "-q", "src", "tests", "scripts"]),
-        run(["ruff", "check", "src", "tests", "scripts"], required=strict_ci),
+        run([sys.executable, "-m", "compileall", "-q", "src", "tests", "scripts", "benchmarks"]),
+        run(["ruff", "check", "src", "tests", "scripts", "benchmarks"], required=strict_ci),
         run(["cargo", "fmt", "--manifest-path", "rust/Cargo.toml", "--", "--check"], required=strict_ci),
         run(
             [

@@ -22,8 +22,9 @@ if [ ! -x "$VENV/bin/python" ]; then
 fi
 
 source "$VENV/bin/activate"
-python -m pip install --upgrade pip
-python -m pip install -e ".[benchmark]"
+python -m pip install --upgrade pip "maturin>=1.16,<2"
+python -m pip install -e ".[risk-benchmark]"
+maturin develop --release
 
 VARCLUS_DIR="${ACE_VARCLUS_DIR:-$(cd "$ROOT/.." && pwd)/ace-varclus}"
 if [ ! -f "$VARCLUS_DIR/pyproject.toml" ]; then
@@ -38,7 +39,8 @@ fi
 
 (
   cd "$VARCLUS_DIR"
-  python -m pip install -e ".[benchmark]"
+  python -m pip install -e .
+  maturin develop --release
 )
 
 echo "Using $THREADS logical CPU threads"
