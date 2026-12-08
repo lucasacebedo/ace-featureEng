@@ -1,0 +1,75 @@
+import numpy as np
+import pandas as pd
+
+from ace_feature_eng import AceFeatureEngineer
+from ace_feature_eng._reference import AutoConfig, _cross_cardinality, infer_role
+
+
+def sample_frame(n=2000):
+    rng = np.random.default_rng(42)
+    return pd.DataFrame(
+        {
+            "Current Balance": rng.gamma(2.0, 500.0, n),
+            "Current Limit": rng.choice([500, 1000, 2500, 5000], n),
+            "Payment Amount": rng.gamma(2.0, 100.0, n),
+            "Payment Due Amount": rng.gamma(2.0, 80.0, n),
+            "Current Arrears": rng.choice([0, 0, 0, 50, 100, 250], n),
+            "Days Since Last Payment": rng.integers(0, 360, n),
+            "Worst Status L6M": rng.integers(0, 6, n),
+            "Region Segment": rng.choice(["north", "south", "east", "west"], n),
+            "Address Confirmed Flag": rng.choice([False, True], n),
+        }
+    )
+
+
+def test_semantic_roles():
+    assert infer_role("Current Balance", 100, True) == "balance"
+    assert infer_role("Current Limit", 10, True) == "limit"
+    assert infer_role("Days Since Last Payment", 100, True) == "recency"
+    assert infer_role("Months Since Account Opened", 100, True) == "tenure"
+    assert infer_role("Number Payment Reversals L3M", 5, True) == "count"
+    assert infer_role("Region Segment", 4, False) == "segment"
+
+
+def test_default_plan_creates_risk_ratios_and_controlled_crosses():
+    X = sample_frame()
+    eng = AceFeatureEngineer(backend="python", keep_original=False).fit(X)
+    names = set(eng.generated_feature_names_)
+    assert "current_balance_over_current_limit" in names
+    assert "payment_amount_over_current_balance" in names
+    assert any("days_since_last_payment" in n and "region_segment" in n for n in names)
+    assert len(names) <= eng.auto_config_.max_features
+
+
+def test_transform_is_finite_or_nan_and_keeps_rows():
+    X = sample_frame()
+    X.loc[0, "Current Limit"] = 0
+    out = AceFeatureEngineer(backend="python", keep_original=False).fit_transform(X)
+    assert len(out) == len(X)
+    assert out.shape[1] > 5
+    ratio = out["current_balance_over_current_limit"].astype(float)
+    assert np.isnan(ratio.iloc[0])
+
+
+def test_cardinality_guard_rejects_explosive_cross():
+    cfg = AutoConfig.resolve(100_000, 20)
+    accepted, estimated, _ = _cross_cardinality(
+        ["segment", "category", "recency"], [200, 200, 200], cfg
+    )
+    assert not accepted
+    assert estimated > cfg.max_cardinality
+
+
+def test_gpu_preference_never_requires_gpu():
+    X = sample_frame(100)
+    eng = AceFeatureEngineer(backend="gpu").fit(X)
+    assert eng.backend_ in {"python", "rust"}
+
+
+def test_four_way_risk_composite_is_possible_when_support_allows():
+    from ace_feature_eng._reference import plan_feature_specs
+    names = ["Current Balance", "Address Confirmed Flag", "Days Since Last Payment", "Region Segment"]
+    roles = ["balance", "flag", "recency", "segment"]
+    uniques = [50000, 2, 365, 12]
+    specs = plan_feature_specs(names, roles, uniques, rows=100_000)
+    assert any(s["family"] == "risk_composite" and len(s["inputs"]) == 4 for s in specs)
