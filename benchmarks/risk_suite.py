@@ -18,6 +18,7 @@ import numpy as np
 import openml
 import pandas as pd
 import psutil
+import truststore
 from sklearn.metrics import roc_auc_score, roc_curve
 from sklearn.model_selection import train_test_split
 
@@ -26,6 +27,8 @@ from varclus_ace import VarClusACE, native_available as varclus_native_available
 
 from risk_datasets import DATASETS_BY_KEY, RISK_DATASETS, RiskDataset
 
+
+truststore.inject_into_ssl()
 
 SMOOTHING = 20.0
 QUALITY_TRAIN_LIMIT = 100_000
@@ -60,6 +63,24 @@ def system_info() -> dict[str, Any]:
         "openblas_threads": os.environ.get("OPENBLAS_NUM_THREADS"),
         "varclus_native_available": bool(varclus_native_available()),
     }
+
+
+def preflight_openml() -> None:
+    """Fail fast if Python/OpenML cannot validate HTTPS on this machine."""
+    try:
+        dataset = openml.datasets.get_dataset(
+            31,
+            download_data=False,
+            download_qualities=False,
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            "OpenML HTTPS preflight failed before benchmarking. "
+            "The suite uses the macOS system trust store via truststore. "
+            f"Underlying error: {type(exc).__name__}: {exc}"
+        ) from exc
+    if int(dataset.dataset_id) != 31:
+        raise RuntimeError("OpenML preflight returned an unexpected dataset id")
 
 
 def _normalise_label(value: Any) -> str:
@@ -600,6 +621,9 @@ def main() -> int:
     (output_dir / "system_info.json").write_text(json.dumps(info, indent=2, default=str))
 
     print(json.dumps(info, indent=2, default=str))
+    print("Checking OpenML HTTPS...")
+    preflight_openml()
+    print("OpenML HTTPS: OK")
     print("Warming native libraries...")
     _warm_up(require_native=require_native)
 
