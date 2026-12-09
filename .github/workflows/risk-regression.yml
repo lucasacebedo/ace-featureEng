@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: risk-regression-${{ github.ref }}
@@ -57,3 +58,32 @@ jobs:
           name: risk-regression
           path: benchmarks/results/risk-regression
           if-no-files-found: warn
+      - name: Publish benchmark evidence
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          BODY="/tmp/risk_regression.md"
+          {
+            echo "# Five-dataset risk regression"
+            echo
+            echo "- ace-featureEng commit: ${{ github.sha }}"
+            echo "- ace-varclus head:"
+            git -C .bench_deps/ace-varclus rev-parse HEAD || true
+            echo
+            if [ -f benchmarks/results/risk-regression/SUMMARY.md ]; then
+              cat benchmarks/results/risk-regression/SUMMARY.md
+            fi
+            echo
+            echo "## Dataset metrics"
+            echo
+            echo '~~~csv'
+            if [ -f benchmarks/results/risk-regression/datasets.csv ]; then
+              cat benchmarks/results/risk-regression/datasets.csv
+            fi
+            echo '~~~'
+          } > "$BODY"
+          gh issue create \
+            --title "[Risk regression] ${GITHUB_SHA:0:8}" \
+            --body-file "$BODY"
