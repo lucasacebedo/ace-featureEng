@@ -232,3 +232,26 @@ def test_transform_falls_back_to_chunk_encoding_under_tight_memory(monkeypatch):
         max(0, int(engineer.max_memory_mb * 1024**2) - output_bytes),
     )
     assert input_bytes > budget
+
+
+
+def test_transform_builds_categorical_outputs_without_float_replacement_pass():
+    X = pd.DataFrame(
+        {
+            "status": pd.Series([0, 1, 2, 1, 0, 2] * 100, dtype="int64"),
+            "amount": np.linspace(-5.0, 5.0, 600),
+        }
+    )
+    y = (X["amount"] > 0).astype(int).to_numpy()
+
+    engineer = AceFeatureEngineer(random_state=11)
+    engineer.fit(X, y)
+    result = engineer.transform(X)
+
+    for spec in engineer.feature_specs_:
+        name = str(spec["name"])
+        if spec["output_kind"] in {"category_code", "flag"}:
+            assert isinstance(result[name].dtype, pd.CategoricalDtype)
+
+    assert len(result) == len(X)
+    assert result.columns[: X.shape[1]].tolist() == X.columns.tolist()
