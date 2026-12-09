@@ -310,7 +310,7 @@ def _run_l1_experiment(experiment, train, test, y_train, y_test, metadata, *, se
     }, selected
 
 
-def benchmark_dataset(spec, *, seed, test_size, threads, l1_fit_limit, feature_engine_fit_limit):
+def benchmark_dataset(spec, *, experiments, seed, test_size, threads, l1_fit_limit, feature_engine_fit_limit):
     X, y_raw, target, download_seconds = _retry_openml_cache(spec)
     y, positive = encode_binary_target(y_raw, spec.positive_label)
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=test_size, random_state=seed, stratify=y)
@@ -321,7 +321,7 @@ def benchmark_dataset(spec, *, seed, test_size, threads, l1_fit_limit, feature_e
     base = {**asdict(spec), "target": target, "positive_label_resolved": str(positive), "rows": int(len(X)), "raw_features": int(X.shape[1]), "event_rate": float(np.mean(y)), "download_seconds": float(download_seconds), "train_rows": int(len(X_train)), "test_rows": int(len(X_test))}
     records, feature_rows = [], []
 
-    for experiment in EXPERIMENTS:
+    for experiment in experiments:
         print(f"  - {experiment}", flush=True)
         try:
             if experiment == "feature_engine_l1_xgb":
@@ -400,6 +400,7 @@ def markdown_summary(results, aggregate, info):
 def parse_args():
     parser = argparse.ArgumentParser(description="Three-way feature engineering benchmark on public risk datasets.")
     parser.add_argument("--datasets", default="all")
+    parser.add_argument("--experiments", default="all")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--test-size", type=float, default=0.25)
     parser.add_argument("--l1-fit-limit", type=int, default=DEFAULT_L1_FIT_LIMIT)
@@ -419,6 +420,16 @@ def main():
             raise SystemExit(f"Unknown datasets: {unknown}")
         keys = requested
 
+    experiments = list(EXPERIMENTS)
+    if args.experiments != "all":
+        requested_experiments = [
+            x.strip() for x in args.experiments.split(",") if x.strip()
+        ]
+        unknown_experiments = sorted(set(requested_experiments) - set(EXPERIMENTS))
+        if unknown_experiments:
+            raise SystemExit(f"Unknown experiments: {unknown_experiments}")
+        experiments = requested_experiments
+
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     output_dir = args.output_dir or (Path(__file__).parent / "results" / f"three_way_{timestamp}")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -432,9 +443,17 @@ def main():
         spec = DATASETS_BY_KEY[key]
         print(f"\n[{pos}/{len(keys)}] {spec.label} (OpenML {spec.openml_id})", flush=True)
         try:
-            records, feature_rows = benchmark_dataset(spec, seed=args.seed, test_size=args.test_size, threads=threads, l1_fit_limit=args.l1_fit_limit, feature_engine_fit_limit=args.feature_engine_fit_limit)
+            records, feature_rows = benchmark_dataset(
+                spec,
+                experiments=experiments,
+                seed=args.seed,
+                test_size=args.test_size,
+                threads=threads,
+                l1_fit_limit=args.l1_fit_limit,
+                feature_engine_fit_limit=args.feature_engine_fit_limit,
+            )
         except Exception as exc:
-            records = [{**asdict(spec), "experiment": experiment, "status": "error", "error": f"{type(exc).__name__}: {exc}"} for experiment in EXPERIMENTS]
+            records = [{**asdict(spec), "experiment": experiment, "status": "error", "error": f"{type(exc).__name__}: {exc}"} for experiment in experiments]
             feature_rows = []
         all_records.extend(records)
         all_features.extend(feature_rows)
@@ -454,7 +473,7 @@ def main():
     print("\n" + summary, flush=True)
     print(f"Results: {output_dir.resolve()}", flush=True)
 
-    expected = len(keys) * len(EXPERIMENTS)
+    expected = len(keys) * len(experiments)
     ok = int((results["status"] == "ok").sum())
     if ok < expected:
         print(f"WARNING: {ok} / {expected} experiment runs completed.", file=sys.stderr)
