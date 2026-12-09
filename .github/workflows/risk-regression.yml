@@ -1,4 +1,5 @@
 name: Risk regression benchmark
+# benchmark-revision: profile-reuse
 
 on:
   push:
