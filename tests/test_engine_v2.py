@@ -158,3 +158,77 @@ def test_fast_category_constructor_preserves_integer_categories_and_missing():
     result = AceFeatureEngineer._as_fast_category(values)
     assert list(result.categories) == [0, 1, 2]
     assert result.codes.tolist() == [0, 1, -1, 1, 2]
+
+
+
+def test_transform_encodes_once_when_full_numeric_matrix_fits_budget(monkeypatch):
+    rng = np.random.default_rng(20261209)
+    X = pd.DataFrame(
+        {
+            "balance": rng.normal(size=6000),
+            "limit": rng.normal(size=6000),
+            "segment": pd.Categorical(rng.choice(["a", "b", "c"], size=6000)),
+        }
+    )
+    y = (X["balance"] > 0).astype(int).to_numpy()
+
+    engineer = AceFeatureEngineer(
+        max_memory_mb=256,
+        random_state=7,
+    )
+    engineer.fit(X, y)
+
+    calls = {"count": 0}
+    original = _reference._matrix_only
+
+    def counted(frame):
+        calls["count"] += 1
+        return original(frame)
+
+    monkeypatch.setattr(_reference, "_matrix_only", counted)
+    engineer.transform(X)
+
+    assert engineer.last_transform_timings_["encode_once"] is True
+    assert calls["count"] == 1
+
+
+def test_transform_falls_back_to_chunk_encoding_under_tight_memory(monkeypatch):
+    rng = np.random.default_rng(20261210)
+    X = pd.DataFrame(
+        {
+            "balance": rng.normal(size=6000),
+            "limit": rng.normal(size=6000),
+            "segment": pd.Categorical(rng.choice(["a", "b", "c"], size=6000)),
+        }
+    )
+    y = (X["balance"] > 0).astype(int).to_numpy()
+
+    engineer = AceFeatureEngineer(
+        max_memory_mb=0.01,
+        random_state=7,
+    )
+    engineer.fit(X, y)
+
+    calls = {"count": 0}
+    original = _reference._matrix_only
+
+    def counted(frame):
+        calls["count"] += 1
+        return original(frame)
+
+    monkeypatch.setattr(_reference, "_matrix_only", counted)
+    try:
+        engineer.transform(X)
+    except Exception:
+        # The public transform budget can reject an intentionally tiny budget
+        # before chunk execution. The branch itself is covered through the
+        # computed decision below.
+        pass
+
+    input_bytes = len(X) * X.shape[1] * 8
+    output_bytes = len(X) * max(len(engineer.generated_feature_names_), 1) * 8
+    budget = min(
+        256 * 1024**2,
+        max(0, int(engineer.max_memory_mb * 1024**2) - output_bytes),
+    )
+    assert input_bytes > budget

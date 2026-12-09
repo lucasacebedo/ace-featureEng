@@ -737,11 +737,36 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 131_072,
             )
         )
+
+        input_matrix_bytes = len(frame) * len(frame.columns) * 8
+        output_matrix_bytes = len(frame) * max(generated_width, 1) * 8
+        if self.max_memory_mb is None:
+            full_encode_budget = 256 * 1024**2
+        else:
+            configured_bytes = int(self.max_memory_mb * 1024**2)
+            full_encode_budget = min(
+                256 * 1024**2,
+                max(0, configured_bytes - output_matrix_bytes),
+            )
+        encode_once = (
+            input_matrix_bytes <= full_encode_budget
+            and input_matrix_bytes > 0
+        )
+
+        full_matrix = None
+        if encode_once:
+            t_stage = time.perf_counter()
+            full_matrix = _reference._matrix_only(frame)
+            encode_seconds = time.perf_counter() - t_stage
+
         for start in range(0, len(frame), chunk_rows):
             stop = min(start + chunk_rows, len(frame))
-            t_stage = time.perf_counter()
-            matrix = _reference._matrix_only(frame.iloc[start:stop])
-            encode_seconds += time.perf_counter() - t_stage
+            if full_matrix is None:
+                t_stage = time.perf_counter()
+                matrix = _reference._matrix_only(frame.iloc[start:stop])
+                encode_seconds += time.perf_counter() - t_stage
+            else:
+                matrix = full_matrix[start:stop]
             t_stage = time.perf_counter()
             generated[start:stop] = self._execute_selected(matrix)
             execute_seconds += time.perf_counter() - t_stage
@@ -778,6 +803,8 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             "total": float(time.perf_counter() - transform_started),
             "rows": int(len(frame)),
             "chunks": int((len(frame) + chunk_rows - 1) // chunk_rows) if len(frame) else 0,
+            "encode_once": bool(encode_once),
+            "input_matrix_mb": float(input_matrix_bytes / (1024**2)),
         }
         return result if self.output == "pandas" else result.to_numpy()
 
