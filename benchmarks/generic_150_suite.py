@@ -1,0 +1,283 @@
+"""Simple internal robustness benchmark across 150 public OpenML datasets."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+import traceback
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import openml
+import pandas as pd
+import truststore
+from sklearn.model_selection import train_test_split
+from varclus_ace import VarClusACE
+
+from ace_feature_eng import AceFeatureEngineer
+from generic_150_datasets import OPENML_GENERIC_150_IDS
+
+truststore.inject_into_ssl()
+
+
+def load_openml(openml_id: int) -> tuple[pd.DataFrame, pd.Series, str]:
+    dataset = openml.datasets.get_dataset(
+        openml_id,
+        download_data=True,
+        download_qualities=False,
+    )
+    target = dataset.default_target_attribute
+    if not target:
+        raise ValueError("dataset has no default target")
+
+    X, y, _, _ = dataset.get_data(target=str(target), dataset_format="dataframe")
+    X = pd.DataFrame(X).reset_index(drop=True)
+    X.columns = [str(column) for column in X.columns]
+    y = pd.Series(y).reset_index(drop=True)
+    valid = ~y.isna()
+    X = X.loc[valid].reset_index(drop=True)
+    y = y.loc[valid].reset_index(drop=True)
+    return X, y, str(dataset.name)
+
+
+def dataset_profile(X: pd.DataFrame, y: pd.Series) -> dict[str, Any]:
+    categorical = 0
+    for _, series in X.items():
+        dtype = series.dtype
+        if (
+            pd.api.types.is_object_dtype(dtype)
+            or isinstance(dtype, pd.CategoricalDtype)
+            or pd.api.types.is_string_dtype(dtype)
+            or pd.api.types.is_bool_dtype(dtype)
+        ):
+            categorical += 1
+    return {
+        "rows": int(len(X)),
+        "raw_features": int(X.shape[1]),
+        "classes": int(y.nunique(dropna=True)),
+        "categorical_features": int(categorical),
+        "missing_cells": int(X.isna().sum().sum()),
+    }
+
+
+def encode_target(y: pd.Series) -> np.ndarray:
+    values = y.astype("string").fillna("__MISSING_TARGET__")
+    classes, encoded = np.unique(values.to_numpy(), return_inverse=True)
+    if len(classes) < 2:
+        raise ValueError("target has fewer than two classes")
+    return encoded
+
+
+def run_one(openml_id: int, seed: int) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "openml_id": int(openml_id),
+        "status": "started",
+        "error_stage": "",
+        "error_type": "",
+        "error": "",
+    }
+    total_started = time.perf_counter()
+    stage = "load"
+
+    try:
+        started = time.perf_counter()
+        X, y_raw, name = load_openml(openml_id)
+        record["load_seconds"] = time.perf_counter() - started
+        record["name"] = name
+        record.update(dataset_profile(X, y_raw))
+
+        y = encode_target(y_raw)
+        if record["classes"] > 10:
+            raise ValueError(
+                f"target has {record['classes']} classes; classification cap is 10"
+            )
+
+        stage = "split"
+        X_train, X_test, y_train, y_test = train_test_split(
+            X,
+            y,
+            test_size=0.20,
+            random_state=seed,
+            stratify=y,
+        )
+        X_train = X_train.reset_index(drop=True)
+        X_test = X_test.reset_index(drop=True)
+        y_train = np.asarray(y_train)
+        y_test = np.asarray(y_test)
+
+        stage = "feature_eng_fit"
+        fe = AceFeatureEngineer()
+        started = time.perf_counter()
+        fe.fit(X_train, y_train if record["classes"] == 2 else None)
+        record["fe_fit_seconds"] = time.perf_counter() - started
+
+        stage = "feature_eng_train_transform"
+        started = time.perf_counter()
+        fe_train = fe.transform(X_train)
+        record["fe_train_transform_seconds"] = time.perf_counter() - started
+
+        stage = "feature_eng_test_transform"
+        started = time.perf_counter()
+        fe_test = fe.transform(X_test)
+        record["fe_test_transform_seconds"] = time.perf_counter() - started
+
+        record["fe_total_seconds"] = (
+            record["fe_fit_seconds"]
+            + record["fe_train_transform_seconds"]
+            + record["fe_test_transform_seconds"]
+        )
+        record["fe_backend"] = str(getattr(fe, "backend_", ""))
+        record["fe_backend_reason"] = str(getattr(fe, "backend_reason_", ""))
+        record["fe_generated_features"] = int(len(fe.generated_feature_names_))
+
+        if record["fe_backend"] != "rust":
+            raise RuntimeError(
+                "ace-featureEng did not stay on Rust backend: "
+                + record["fe_backend_reason"]
+            )
+
+        fe_train = pd.DataFrame(fe_train).reset_index(drop=True)
+        fe_test = pd.DataFrame(fe_test).reset_index(drop=True)
+        fe_train.columns = [str(column) for column in fe_train.columns]
+        fe_test.columns = [str(column) for column in fe_test.columns]
+
+        if fe_train.shape[1] == 0:
+            raise RuntimeError("ace-featureEng produced zero columns")
+
+        stage = "varclus_fit"
+        selector = VarClusACE()
+        started = time.perf_counter()
+        selector.fit(fe_train, y_train)
+        record["varclus_fit_seconds"] = time.perf_counter() - started
+
+        stage = "varclus_train_transform"
+        started = time.perf_counter()
+        selected_train = selector.transform(fe_train)
+        record["varclus_train_transform_seconds"] = time.perf_counter() - started
+
+        stage = "varclus_test_transform"
+        started = time.perf_counter()
+        selected_test = selector.transform(fe_test)
+        record["varclus_test_transform_seconds"] = time.perf_counter() - started
+
+        record["varclus_total_seconds"] = (
+            record["varclus_fit_seconds"]
+            + record["varclus_train_transform_seconds"]
+            + record["varclus_test_transform_seconds"]
+        )
+        record["varclus_backend"] = str(getattr(selector, "backend_", ""))
+        record["varclus_backend_reason"] = str(
+            getattr(selector, "backend_reason_", "")
+        )
+        record["varclus_selected_features"] = int(
+            len(selector.selected_feature_indices_)
+        )
+        record["varclus_output_columns"] = int(np.asarray(selected_train).shape[1])
+
+        if len(selected_train) != len(X_train) or len(selected_test) != len(X_test):
+            raise RuntimeError("row-count drift after transform")
+
+        record["pipeline_seconds"] = (
+            record["fe_total_seconds"] + record["varclus_total_seconds"]
+        )
+        record["status"] = "ok"
+
+    except Exception as exc:
+        record["status"] = "error"
+        record["error_stage"] = stage
+        record["error_type"] = type(exc).__name__
+        record["error"] = str(exc)
+        record["traceback"] = traceback.format_exc(limit=4)[-3000:]
+
+    record["wall_seconds"] = time.perf_counter() - total_started
+    return record
+
+
+def write_outputs(records: list[dict[str, Any]], output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame(records)
+    frame.to_csv(output_dir / "datasets.csv", index=False)
+
+    ok = frame.loc[frame["status"] == "ok"] if not frame.empty else frame
+    summary = {
+        "generated_utc": datetime.now(UTC).isoformat(),
+        "attempted": int(len(frame)),
+        "ok": int(len(ok)),
+        "errors": int(len(frame) - len(ok)),
+        "median_fe_seconds": (
+            float(ok["fe_total_seconds"].median())
+            if len(ok) and "fe_total_seconds" in ok else None
+        ),
+        "median_varclus_seconds": (
+            float(ok["varclus_total_seconds"].median())
+            if len(ok) and "varclus_total_seconds" in ok else None
+        ),
+        "median_pipeline_seconds": (
+            float(ok["pipeline_seconds"].median())
+            if len(ok) and "pipeline_seconds" in ok else None
+        ),
+    }
+    (output_dir / "summary.json").write_text(
+        json.dumps(summary, indent=2),
+        encoding="utf-8",
+    )
+
+
+def parse_ids(value: str | None) -> list[int]:
+    if not value:
+        return list(OPENML_GENERIC_150_IDS)
+    return [int(item.strip()) for item in value.split(",") if item.strip()]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ids", default=None, help="comma-separated OpenML IDs")
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--output-dir", default=None)
+    args = parser.parse_args()
+
+    ids = parse_ids(args.ids)
+    if args.limit is not None:
+        ids = ids[: args.limit]
+
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    output_dir = Path(args.output_dir or f"benchmarks/results/generic150_{stamp}")
+
+    records: list[dict[str, Any]] = []
+    for position, openml_id in enumerate(ids, start=1):
+        print(f"[{position}/{len(ids)}] OpenML {openml_id}", flush=True)
+        record = run_one(openml_id, args.seed)
+        records.append(record)
+        print(
+            json.dumps(
+                {
+                    "openml_id": record.get("openml_id"),
+                    "name": record.get("name"),
+                    "rows": record.get("rows"),
+                    "raw_features": record.get("raw_features"),
+                    "classes": record.get("classes"),
+                    "fe_seconds": record.get("fe_total_seconds"),
+                    "varclus_seconds": record.get("varclus_total_seconds"),
+                    "status": record.get("status"),
+                    "error_stage": record.get("error_stage"),
+                    "error": record.get("error"),
+                },
+                default=str,
+                indent=2,
+            ),
+            flush=True,
+        )
+        write_outputs(records, output_dir)
+
+    ok = sum(record["status"] == "ok" for record in records)
+    print(f"Completed datasets: {ok} / {len(records)}", flush=True)
+    print(f"Results: {output_dir}", flush=True)
+    return 0 if ok == len(records) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

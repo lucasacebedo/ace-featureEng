@@ -24,3 +24,24 @@ Vary:
 - peak RSS and output size.
 
 Candidate execution layers (DataFusion/Vortex/Lance) are accepted only after an end-to-end benchmark shows a material benefit on these workloads.
+
+
+## Generic 150 internal robustness benchmark
+
+Run:
+
+```bash
+./benchmarks/run_generic_150_mac.sh
+```
+
+This runs ace-featureEng and ace-varclus across a fixed list of 150 public
+OpenML classification datasets. It is an internal regression suite, not a
+leaderboard integration. Each dataset is isolated: errors are recorded and the
+run continues.
+
+Focused reruns:
+
+```bash
+./benchmarks/run_generic_150_mac.sh --limit 10
+./benchmarks/run_generic_150_mac.sh --ids 3,31,554,1590
+```
