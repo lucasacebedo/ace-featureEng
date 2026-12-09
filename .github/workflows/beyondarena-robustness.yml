@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: beyondarena-robustness-${{ github.ref }}
@@ -91,6 +92,34 @@ jobs:
           name: beyondarena-${{ matrix.size }}
           path: benchmarks/results/beyondarena_${{ matrix.size }}
           if-no-files-found: warn
+
+      - name: Publish failure diagnostic
+        if: always() && steps.arena.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          SUMMARY="benchmarks/results/beyondarena_${{ matrix.size }}/summary.json"
+          BODY="/tmp/beyondarena_issue.md"
+          {
+            echo "# BeyondArena robustness failure"
+            echo
+            echo "- bucket: `${{ matrix.size }}`"
+            echo "- commit: `${{ github.sha }}`"
+            echo "- run: `${{ github.run_id }}`"
+            echo
+            echo '~~~json'
+            if [ -f "$SUMMARY" ]; then
+              cat "$SUMMARY"
+            else
+              echo '{"summary":"missing"}'
+            fi
+            echo '~~~'
+          } > "$BODY"
+          SHORT_SHA="${GITHUB_SHA:0:8}"
+          gh issue create \
+            --title "[BeyondArena CI] ${{ matrix.size }} $SHORT_SHA" \
+            --body-file "$BODY"
 
       - name: Enforce robustness gate
         if: always() && steps.arena.outcome == 'failure'
