@@ -38,7 +38,7 @@ fi
 
 # Avoid the very heavy benchmark extra (TabPFN/torch model zoo).  We only need
 # the Arena runner, Data Foundry, and ConfigSpace to materialize the 142 tasks.
-"$UV_BIN" pip install --prerelease=allow -e "$TABARENA_DIR/packages/tabarena[data-foundry,search_spaces]"
+"$UV_BIN" pip install --prerelease=allow -e "$TABARENA_DIR/packages/tabarena[data-foundry,search_spaces,preprocessing]"
 
 THREADS="$(sysctl -n hw.logicalcpu 2>/dev/null || sysctl -n hw.ncpu)"
 export RAYON_NUM_THREADS="$THREADS"

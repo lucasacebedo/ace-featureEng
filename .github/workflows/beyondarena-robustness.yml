@@ -52,7 +52,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/autogluon/tabarena.git .bench_deps/tabarena
           uv pip install --system --prerelease=allow \
-            -e ".bench_deps/tabarena/packages/tabarena[data-foundry,search_spaces]"
+            -e ".bench_deps/tabarena/packages/tabarena[data-foundry,search_spaces,preprocessing]"
 
       - name: Run BeyondArena-Lite slice
         id: arena
@@ -106,10 +106,10 @@ jobs:
           {
             echo "# BeyondArena robustness failure"
             echo
-            echo "- size: `${{ matrix.size }}`"
-            echo "- problem: `${{ matrix.problem }}`"
-            echo "- commit: `${{ github.sha }}`"
-            echo "- run: `${{ github.run_id }}`"
+            echo "- size: ${{ matrix.size }}"
+            echo "- problem: ${{ matrix.problem }}"
+            echo "- commit: ${{ github.sha }}"
+            echo "- run: ${{ github.run_id }}"
             echo
             echo '~~~json'
             if [ -f "$SUMMARY" ]; then
