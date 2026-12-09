@@ -21,6 +21,7 @@ import pandas as pd
 import psutil
 import truststore
 from risk_datasets import DATASETS_BY_KEY, RISK_DATASETS, RiskDataset
+from risk_model_quality import conditional_forward_curve
 from sklearn.metrics import roc_auc_score, roc_curve
 from sklearn.model_selection import train_test_split
 from varclus_ace import VarClusACE
@@ -466,8 +467,12 @@ def benchmark_one(
     if require_native and not bool(getattr(selector, "native_available_", False)):
         raise RuntimeError("ace-varclus native extension is unavailable")
 
-    _, varclus_train_transform_seconds = _timed(lambda: selector.transform(fe_train))
-    _, varclus_test_transform_seconds = _timed(lambda: selector.transform(fe_test))
+    selected_train_matrix, varclus_train_transform_seconds = _timed(
+        lambda: selector.transform(fe_train)
+    )
+    selected_test_matrix, varclus_test_transform_seconds = _timed(
+        lambda: selector.transform(fe_test)
+    )
     selected_names = [str(name) for name in selector.selected_features_]
     selected_names = [name for name in selected_names if name in fe_train.columns]
 
@@ -493,6 +498,38 @@ def benchmark_one(
     variable_tables.append(
         selected_quality.assign(dataset=spec.key, openml_id=spec.openml_id)
     )
+
+    univariate_lookup = {
+        str(row.variable): float(row.gini)
+        for row in selected_quality.itertuples(index=False)
+    }
+    model_train_frame, model_y_train = stratified_limit(
+        pd.DataFrame(np.asarray(selected_train_matrix)),
+        y_train,
+        quality_train_limit,
+        seed,
+    )
+    model_test_frame, model_y_test = stratified_limit(
+        pd.DataFrame(np.asarray(selected_test_matrix)),
+        y_test,
+        quality_test_limit,
+        seed + 1,
+    )
+    model_curve, model_summary = conditional_forward_curve(
+        model_train_frame.to_numpy(dtype=np.float64),
+        model_test_frame.to_numpy(dtype=np.float64),
+        model_y_train,
+        model_y_test,
+        selected_names,
+        univariate_lookup,
+        seed=seed,
+        max_steps=32,
+    )
+    if not model_curve.empty:
+        model_curve["dataset"] = spec.key
+        model_curve["openml_id"] = spec.openml_id
+        model_curve["stage"] = "conditional_forward"
+        variable_tables.append(model_curve)
 
     generated_set = set(generated_names)
     record.update(
@@ -528,6 +565,7 @@ def benchmark_one(
         }
     )
     record.update(summarise_quality(selected_quality, "varclus_selected"))
+    record.update(model_summary)
     selected_top10 = record.get("varclus_selected_top10_mean_gini")
     if isinstance(fe_top10, (int, float)) and isinstance(selected_top10, (int, float)):
         record["varclus_top10_gini_retention"] = float(
@@ -552,6 +590,9 @@ def _markdown_summary(results: pd.DataFrame, info: dict[str, Any]) -> str:
         "varclus_selected_features",
         "varclus_total_compute_seconds",
         "varclus_selected_top10_mean_gini",
+        "model_full_gini",
+        "model_min_features_99pct_gini",
+        "model_low_gini_synergy_count",
         "status",
     ]
     available = [column for column in columns if column in results.columns]
@@ -690,6 +731,10 @@ def main() -> int:
                     "varclus_selected_features": record.get("varclus_selected_features"),
                     "varclus_seconds": record.get("varclus_total_compute_seconds"),
                     "varclus_top10_gini": record.get("varclus_selected_top10_mean_gini"),
+                    "model_full_gini": record.get("model_full_gini"),
+                    "model_min_features_95pct_gini": record.get("model_min_features_95pct_gini"),
+                    "model_min_features_99pct_gini": record.get("model_min_features_99pct_gini"),
+                    "model_low_gini_synergy_count": record.get("model_low_gini_synergy_count"),
                     "error": record.get("error"),
                 },
                 indent=2,

@@ -6,7 +6,9 @@ It measures per dataset:
 
 1. **speed** — fit and transform wall time for ace-featureEng and ace-varclus;
 2. **feature volume** — raw variables, variables generated, and variables retained after VarClus;
-3. **out-of-sample variable quality** — absolute univariate Gini and KS on a stratified holdout.
+3. **out-of-sample variable quality** — absolute univariate Gini and KS on a stratified holdout;
+4. **multivariate parsimony** — residual-forward logistic selection on the numeric VarClus output, recording model Gini/AUPRC and the minimum predictors needed to reach 95%/99% of best observed Gini;
+5. **low-Gini synergy** — variables with individual Gini below 0.05 that still add at least 0.005 Gini conditionally.
 
 Dataset download time and the separate post-hoc quality-scoring pass are excluded from library timing.
 
@@ -26,6 +28,8 @@ The run includes 12 public OpenML datasets so at least 10 can complete even if a
 - German Credit expanded representation — OpenML 46421
 - Bank Customer Churn — OpenML 43390
 - Australian Credit Approval — OpenML 40509
+- Credit Card Fraud Detection — OpenML 42175
+- Fraud Detection Updated — OpenML 46359
 
 ## Run on Apple Silicon
 
@@ -80,3 +84,10 @@ Custom output directory:
 ~~~
 
 Native Rust is required by default. `--allow-python-fallback` is available only for debugging.
+
+
+## Parsimony and conditional signal
+
+The suite does not assume that the strongest univariate variables form the best multivariate subset. After VarClus, the numeric selected matrix is ordered with a residual-forward procedure. At each step a regularized logistic model is fitted on train, residuals are computed, and the remaining predictor with the strongest residual relationship is added. Holdout labels are never used to choose the next variable.
+
+The output records model Gini and AUPRC at every step, the smallest number of predictors reaching 95% and 99% of the best observed Gini, and flags low-univariate-Gini predictors that still make a material conditional contribution. These rows are stored in variables.csv with stage conditional_forward.
