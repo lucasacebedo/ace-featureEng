@@ -48,6 +48,9 @@ RISK_DATASETS: tuple[RiskDataset, ...] = (
     RiskDataset("australian_credit", 40509, "Australian Credit Approval", positive_label=-1, target="Y"),
     RiskDataset("credit_card_fraud", 42175, "Credit Card Fraud Detection", positive_label=1, target="Class", domain="fraud"),
     RiskDataset("fraud_detection_updated", 46359, "Fraud Detection Updated", positive_label=1, target="bad_flag", domain="fraud"),
+    RiskDataset("baf_base", 46646, "Bank Account Fraud - base", positive_label=1, target="fraud_bool", domain="fraud"),
+    RiskDataset("baf_variant_iii", 46796, "Bank Account Fraud - variant III", positive_label=1, target="fraud_bool", domain="fraud"),
+    RiskDataset("baf_variant_iv", 46644, "Bank Account Fraud - variant IV", positive_label=1, target="fraud_bool", domain="fraud"),
 )
 
 

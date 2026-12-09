@@ -30,6 +30,9 @@ The run includes 12 public OpenML datasets so at least 10 can complete even if a
 - Australian Credit Approval — OpenML 40509
 - Credit Card Fraud Detection — OpenML 42175
 - Fraud Detection Updated — OpenML 46359
+- Bank Account Fraud - base — OpenML 46646
+- Bank Account Fraud - variant III — OpenML 46796
+- Bank Account Fraud - variant IV — OpenML 46644
 
 ## Run on Apple Silicon
 
