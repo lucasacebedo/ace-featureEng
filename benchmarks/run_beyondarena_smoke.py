@@ -8,10 +8,9 @@ import os
 from collections import Counter
 from pathlib import Path
 
+from beyondarena_ace_model import AceRobustnessModel
 from tabarena.benchmark.experiment import BeyondArenaExperimentBundle
 from tabarena.contexts import BeyondArenaContext
-
-from beyondarena_ace_model import AceRobustnessModel
 
 
 def parse_args() -> argparse.Namespace:

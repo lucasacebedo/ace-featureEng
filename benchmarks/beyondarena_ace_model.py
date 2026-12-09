@@ -19,9 +19,9 @@ import pandas as pd
 from autogluon.core.models import AbstractModel
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from tabarena.utils.config_utils import ConfigGenerator
+from varclus_ace import VarClusACE
 
 from ace_feature_eng import AceFeatureEngineer
-from varclus_ace import VarClusACE
 
 
 def _append_record(record: dict[str, Any]) -> None:

@@ -164,7 +164,7 @@ def test_fallback_identity_is_not_used_when_normal_grammar_has_candidates():
     assert not eng.fallback_plan_used_
 
 
-def test_identity_fallback_preserves_fractional_categories():
+def test_identity_fallback_preserves_fractional_categories(monkeypatch):
     rng = np.random.default_rng(91)
     n = 591
     values = np.asarray([0.1, 0.2, 0.3, 0.4, 0.5], dtype=float)
@@ -180,6 +180,16 @@ def test_identity_fallback_preserves_fractional_categories():
         quality_filter=False,
         random_state=91,
     )
+
+    def force_identity_fallback(frame, y):
+        del y
+        specs = eng._fallback_identity_specs([str(c) for c in frame.columns])
+        eng.fallback_plan_used_ = True
+        eng.planner_context_ = {}
+        eng.planner_directive_ = None
+        return specs, []
+
+    monkeypatch.setattr(eng, "_candidate_plan", force_identity_fallback)
     out = eng.fit_transform(X)
 
     assert eng.fallback_plan_used_

@@ -16,12 +16,12 @@ import numpy as np
 import openml
 import pandas as pd
 import truststore
+from arena153_datasets import OPENML_ARENA153_IDS
 from sklearn.model_selection import train_test_split
 from varclus_ace import VarClusACE
 from varclus_ace import native_available as varclus_native_available
 
 from ace_feature_eng import AceFeatureEngineer, ComputationBudgetExceeded
-from arena153_datasets import OPENML_ARENA153_IDS
 
 truststore.inject_into_ssl()
 

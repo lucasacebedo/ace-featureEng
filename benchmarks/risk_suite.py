@@ -28,7 +28,6 @@ from varclus_ace import native_available as varclus_native_available
 
 from ace_feature_eng import AceFeatureEngineer, ComputationBudgetExceeded
 
-
 truststore.inject_into_ssl()
 
 SMOOTHING = 20.0
