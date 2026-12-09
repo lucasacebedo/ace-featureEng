@@ -160,6 +160,21 @@ def run_one(openml_id: int, seed: int) -> dict[str, Any]:
         record["fe_backend"] = str(getattr(fe, "backend_", ""))
         record["fe_backend_reason"] = str(getattr(fe, "backend_reason_", ""))
         record["fe_generated_features"] = int(len(fe.generated_feature_names_))
+        record["fe_total_features_after_fe"] = int(
+            record["raw_features"] + record["fe_generated_features"]
+        )
+        record["fe_discovery_seconds"] = float(record["fe_fit_seconds"])
+        record["fe_materialization_seconds"] = float(
+            record["fe_train_transform_seconds"]
+            + record["fe_test_transform_seconds"]
+        )
+        derived_cells = int(
+            record["rows"] * record["fe_generated_features"]
+        )
+        record["fe_derived_cells"] = derived_cells
+        record["fe_derived_cells_per_second"] = float(
+            derived_cells / max(record["fe_materialization_seconds"], 1e-12)
+        )
 
         if record["fe_backend"] != "rust":
             raise RuntimeError(
@@ -250,6 +265,22 @@ def write_outputs(records: list[dict[str, Any]], output_dir: Path) -> None:
             float(ok["fe_total_seconds"].median())
             if len(ok) and "fe_total_seconds" in ok else None
         ),
+        "median_fe_generated_features": (
+            float(ok["fe_generated_features"].median())
+            if len(ok) and "fe_generated_features" in ok else None
+        ),
+        "median_fe_discovery_seconds": (
+            float(ok["fe_discovery_seconds"].median())
+            if len(ok) and "fe_discovery_seconds" in ok else None
+        ),
+        "median_fe_materialization_seconds": (
+            float(ok["fe_materialization_seconds"].median())
+            if len(ok) and "fe_materialization_seconds" in ok else None
+        ),
+        "median_fe_derived_cells_per_second": (
+            float(ok["fe_derived_cells_per_second"].median())
+            if len(ok) and "fe_derived_cells_per_second" in ok else None
+        ),
         "median_varclus_seconds": (
             float(ok["varclus_total_seconds"].median())
             if len(ok) and "varclus_total_seconds" in ok else None
@@ -299,7 +330,12 @@ def main() -> int:
                     "rows": record.get("rows"),
                     "raw_features": record.get("raw_features"),
                     "classes": record.get("classes"),
-                    "fe_seconds": record.get("fe_total_seconds"),
+                    "derived_features": record.get("fe_generated_features"),
+                    "total_features_after_fe": record.get("fe_total_features_after_fe"),
+                    "fe_discovery_seconds": record.get("fe_discovery_seconds"),
+                    "fe_materialization_seconds": record.get("fe_materialization_seconds"),
+                    "fe_total_seconds": record.get("fe_total_seconds"),
+                    "derived_cells_per_second": record.get("fe_derived_cells_per_second"),
                     "varclus_seconds": record.get("varclus_total_seconds"),
                     "status": record.get("status"),
                     "error_stage": record.get("error_stage"),
