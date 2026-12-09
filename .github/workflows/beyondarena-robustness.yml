@@ -14,18 +14,19 @@ permissions:
   issues: write
 
 concurrency:
-  group: beyondarena-robustness-${{ github.ref }}
-  cancel-in-progress: true
+  group: beyondarena-robustness-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   beyondarena-lite:
-    name: BeyondArena Lite (${{ matrix.size }})
+    name: BeyondArena Lite (${{ matrix.size }} / ${{ matrix.problem }})
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         size: [tiny, small, medium, large]
+        problem: [binary, multiclass, regression]
 
     steps:
       - uses: actions/checkout@v7
@@ -65,16 +66,17 @@ jobs:
           PYTHONHASHSEED: "0"
         run: |
           python benchmarks/run_beyondarena_smoke.py \
-            --results-dir "benchmarks/results/beyondarena_${{ matrix.size }}" \
+            --results-dir "benchmarks/results/beyondarena_${{ matrix.size }}_${{ matrix.problem }}" \
             --subset lite \
-            --subset "${{ matrix.size }}"
+            --subset "${{ matrix.size }}" \
+            --subset "${{ matrix.problem }}"
 
       - name: Publish diagnostic summary
         if: always()
         shell: bash
         run: |
-          SUMMARY="benchmarks/results/beyondarena_${{ matrix.size }}/summary.json"
-          echo "## BeyondArena ${{ matrix.size }}" >> "$GITHUB_STEP_SUMMARY"
+          SUMMARY="benchmarks/results/beyondarena_${{ matrix.size }}_${{ matrix.problem }}/summary.json"
+          echo "## BeyondArena ${{ matrix.size }} / ${{ matrix.problem }}" >> "$GITHUB_STEP_SUMMARY"
           if [ -f "$SUMMARY" ]; then
             cat "$SUMMARY"
             echo '~~~json' >> "$GITHUB_STEP_SUMMARY"
@@ -89,8 +91,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: beyondarena-${{ matrix.size }}
-          path: benchmarks/results/beyondarena_${{ matrix.size }}
+          name: beyondarena-${{ matrix.size }}-${{ matrix.problem }}
+          path: benchmarks/results/beyondarena_${{ matrix.size }}_${{ matrix.problem }}
           if-no-files-found: warn
 
       - name: Publish failure diagnostic
@@ -99,12 +101,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          SUMMARY="benchmarks/results/beyondarena_${{ matrix.size }}/summary.json"
+          SUMMARY="benchmarks/results/beyondarena_${{ matrix.size }}_${{ matrix.problem }}/summary.json"
           BODY="/tmp/beyondarena_issue.md"
           {
             echo "# BeyondArena robustness failure"
             echo
-            echo "- bucket: `${{ matrix.size }}`"
+            echo "- size: `${{ matrix.size }}`"
+            echo "- problem: `${{ matrix.problem }}`"
             echo "- commit: `${{ github.sha }}`"
             echo "- run: `${{ github.run_id }}`"
             echo
@@ -118,7 +121,7 @@ jobs:
           } > "$BODY"
           SHORT_SHA="${GITHUB_SHA:0:8}"
           gh issue create \
-            --title "[BeyondArena CI] ${{ matrix.size }} $SHORT_SHA" \
+            --title "[BeyondArena CI] ${{ matrix.size }}/${{ matrix.problem }} $SHORT_SHA" \
             --body-file "$BODY"
 
       - name: Enforce robustness gate
