@@ -45,13 +45,13 @@ def main() -> int:
         train_matrix, definitions = ft.dfs(
             entityset=train_es,
             target_dataframe_name="data",
-            n_jobs=-1,
+            n_jobs=1,
         )
         test_es = _entityset("test_es", test)
         test_matrix = ft.calculate_feature_matrix(
             features=definitions,
             entityset=test_es,
-            n_jobs=-1,
+            n_jobs=1,
         )
 
     train_matrix = train_matrix.sort_index().reset_index(drop=True)

@@ -70,3 +70,16 @@ The runner uses `uv` to install/manage Python 3.12 automatically; Homebrew is
 not required for this Python environment. Train/test frames are exchanged with
 the worker through temporary Parquet files. Feature definitions are fitted on
 train only and then applied to test.
+
+
+## Stable Featuretools execution policy
+
+Featuretools is intentionally executed with `n_jobs=1` inside the isolated
+Python 3.12 worker. The benchmark uses a single dataframe, for which
+Featuretools reduces DFS depth to 1; enabling Dask adds an optional distributed
+runtime and dependency surface without changing the feature definitions.
+
+The rest of the benchmark continues to use all available Apple Silicon CPU
+threads for ACE, linear selection, BLAS/OpenMP and XGBoost. This policy favors
+reproducibility and benchmark completion over unnecessary Featuretools
+scheduler overhead.
