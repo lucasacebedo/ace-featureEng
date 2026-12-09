@@ -91,3 +91,18 @@ Native Rust is required by default. `--allow-python-fallback` is available only 
 The suite does not assume that the strongest univariate variables form the best multivariate subset. After VarClus, the numeric selected matrix is ordered with a residual-forward procedure. At each step a regularized logistic model is fitted on train, residuals are computed, and the remaining predictor with the strongest residual relationship is added. Holdout labels are never used to choose the next variable.
 
 The output records model Gini and AUPRC at every step, the smallest number of predictors reaching 95% and 99% of the best observed Gini, and flags low-univariate-Gini predictors that still make a material conditional contribution. These rows are stored in variables.csv with stage conditional_forward.
+
+
+### Non-linear interaction check
+
+A second diagnostic fits an ExtraTrees model on the numeric VarClus output. Each
+selected predictor is then permuted on holdout while every other predictor stays
+unchanged. The resulting drop in holdout Gini is a conditional importance
+measure that can capture non-linear interactions. A predictor is flagged as a
+low-Gini synergy variable when its individual Gini is below 0.05 but permuting
+it reduces model Gini by at least 0.005.
+
+The suite also ranks predictors by tree importance and refits sparse ExtraTrees
+models at 1, 2, 4, 8, 12, 16, 24, 32 and full width. This gives a second,
+non-linear estimate of the minimum predictor count needed to preserve 95% or
+99% of model Gini.
