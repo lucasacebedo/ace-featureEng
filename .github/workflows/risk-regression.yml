@@ -1,5 +1,5 @@
 name: Risk regression benchmark
-# benchmark-revision: profile-reuse
+# benchmark-revision: categorical-fastpath-final
 
 on:
   push:
