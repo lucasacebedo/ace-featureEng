@@ -1,0 +1,188 @@
+"""Benchmark ace-featureEng + ace-varclus on a local CSV file."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import train_test_split
+from varclus_ace import VarClusACE
+
+from ace_feature_eng import AceFeatureEngineer
+
+
+def read_csv_robust(path: Path) -> tuple[pd.DataFrame, str, str]:
+    attempts = [
+        ("utf-8", ","),
+        ("utf-8", ";"),
+        ("cp1252", ";"),
+        ("latin1", ";"),
+        ("cp1252", ","),
+        ("latin1", ","),
+    ]
+    errors = []
+    for encoding, sep in attempts:
+        try:
+            frame = pd.read_csv(
+                path,
+                sep=sep,
+                encoding=encoding,
+                low_memory=False,
+            )
+            if frame.shape[1] > 1:
+                return frame, encoding, sep
+        except Exception as exc:
+            errors.append(f"{encoding}/{sep}: {exc}")
+    raise RuntimeError("Could not read CSV: " + " | ".join(errors))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("file")
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+
+    path = Path(args.file).expanduser().resolve()
+    load_started = time.perf_counter()
+    df, encoding, sep = read_csv_robust(path)
+    load_seconds = time.perf_counter() - load_started
+
+    if args.target not in df.columns:
+        raise KeyError(
+            f"Target {args.target!r} not found. Columns: {list(df.columns)}"
+        )
+
+    valid = df[args.target].notna()
+    df = df.loc[valid].reset_index(drop=True)
+    y_raw = df.pop(args.target)
+
+    classes, y = np.unique(
+        y_raw.astype("string").to_numpy(),
+        return_inverse=True,
+    )
+    if len(classes) < 2:
+        raise ValueError("Target needs at least two observed classes.")
+
+    X = df
+    X_train, X_test, y_train, y_test = train_test_split(
+        X,
+        y,
+        test_size=0.20,
+        random_state=args.seed,
+        stratify=y,
+    )
+    X_train = X_train.reset_index(drop=True)
+    X_test = X_test.reset_index(drop=True)
+
+    fe = AceFeatureEngineer()
+
+    t0 = time.perf_counter()
+    fe.fit(X_train, y_train if len(classes) == 2 else None)
+    fe_fit_seconds = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    fe_train = fe.transform(X_train)
+    fe_train_transform_seconds = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    fe_test = fe.transform(X_test)
+    fe_test_transform_seconds = time.perf_counter() - t0
+
+    fe_train = pd.DataFrame(fe_train).reset_index(drop=True)
+    fe_test = pd.DataFrame(fe_test).reset_index(drop=True)
+    fe_train.columns = [str(column) for column in fe_train.columns]
+    fe_test.columns = [str(column) for column in fe_test.columns]
+
+    derived_features = int(len(fe.generated_feature_names_))
+    materialization_seconds = (
+        fe_train_transform_seconds + fe_test_transform_seconds
+    )
+    fe_total_seconds = fe_fit_seconds + materialization_seconds
+    total_features_after_fe = int(X.shape[1] + derived_features)
+    derived_cells = int(len(X) * derived_features)
+
+    selector = VarClusACE()
+
+    t0 = time.perf_counter()
+    selector.fit(fe_train, y_train)
+    varclus_fit_seconds = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    selected_train = selector.transform(fe_train)
+    varclus_train_transform_seconds = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    selected_test = selector.transform(fe_test)
+    varclus_test_transform_seconds = time.perf_counter() - t0
+
+    varclus_total_seconds = (
+        varclus_fit_seconds
+        + varclus_train_transform_seconds
+        + varclus_test_transform_seconds
+    )
+
+    clusters = list(selector.cluster_model_.clusters)
+    cluster_sizes = [
+        (int(cluster_id), int(len(cluster)))
+        for cluster_id, cluster in enumerate(clusters)
+    ]
+
+    result = {
+        "file": str(path),
+        "encoding": encoding,
+        "separator": sep,
+        "load_seconds": load_seconds,
+        "rows": int(len(X)),
+        "raw_features": int(X.shape[1]),
+        "classes": int(len(classes)),
+        "target_distribution": {
+            str(label): int((y_raw.astype("string") == str(label)).sum())
+            for label in classes
+        },
+        "derived_features": derived_features,
+        "total_features_after_fe": total_features_after_fe,
+        "fe_discovery_seconds": float(fe_fit_seconds),
+        "fe_materialization_seconds": float(materialization_seconds),
+        "fe_total_seconds": float(fe_total_seconds),
+        "derived_cells": derived_cells,
+        "derived_cells_per_second": float(
+            derived_cells / max(materialization_seconds, 1e-12)
+        ),
+        "fe_backend": str(getattr(fe, "backend_", "")),
+        "fe_backend_reason": str(getattr(fe, "backend_reason_", "")),
+        "varclus_fit_seconds": float(varclus_fit_seconds),
+        "varclus_train_transform_seconds": float(
+            varclus_train_transform_seconds
+        ),
+        "varclus_test_transform_seconds": float(
+            varclus_test_transform_seconds
+        ),
+        "varclus_total_seconds": float(varclus_total_seconds),
+        "varclus_selected_features": int(
+            len(selector.selected_feature_indices_)
+        ),
+        "varclus_output_columns": int(
+            np.asarray(selected_train).shape[1]
+        ),
+        "varclus_clusters": int(len(clusters)),
+        "varclus_cluster_sizes": cluster_sizes,
+        "varclus_backend": str(getattr(selector, "backend_", "")),
+        "varclus_backend_reason": str(
+            getattr(selector, "backend_reason_", "")
+        ),
+        "pipeline_seconds": float(
+            fe_total_seconds + varclus_total_seconds
+        ),
+    }
+
+    print(json.dumps(result, indent=2, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
