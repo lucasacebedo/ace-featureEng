@@ -55,7 +55,6 @@ comparison-benchmark = [
   "feature-engine==1.9.4",
   "xgboost==3.4.1",
   "setuptools<81",
-  "pyarrow>=18,<25",
   "uv>=0.9,<1",
 ]
 ace-varclus = []

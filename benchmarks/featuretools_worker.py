@@ -32,8 +32,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    train = pd.read_parquet(args.train)
-    test = pd.read_parquet(args.test)
+    train = pd.read_csv(args.train, low_memory=False)
+    test = pd.read_csv(args.test, low_memory=False)
 
     with warnings.catch_warnings():
         warnings.filterwarnings(
@@ -61,8 +61,8 @@ def main() -> int:
     if "__row_id" in test_matrix.columns:
         test_matrix = test_matrix.drop(columns=["__row_id"])
 
-    train_matrix.to_parquet(args.train_out, index=False)
-    test_matrix.to_parquet(args.test_out, index=False)
+    train_matrix.to_csv(args.train_out, index=False)
+    test_matrix.to_csv(args.test_out, index=False)
     args.metadata.write_text(
         json.dumps(
             {

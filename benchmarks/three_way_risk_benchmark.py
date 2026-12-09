@@ -221,14 +221,14 @@ def _featuretools_generate(X_train, X_test):
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="ace_featuretools_") as tmp:
         tmp_path = Path(tmp)
-        train_path = tmp_path / "train.parquet"
-        test_path = tmp_path / "test.parquet"
-        train_out = tmp_path / "train_features.parquet"
-        test_out = tmp_path / "test_features.parquet"
+        train_path = tmp_path / "train.csv"
+        test_path = tmp_path / "test.csv"
+        train_out = tmp_path / "train_features.csv"
+        test_out = tmp_path / "test_features.csv"
         metadata_path = tmp_path / "metadata.json"
 
-        _replace_inf_with_nan(X_train).to_parquet(train_path, index=False)
-        _replace_inf_with_nan(X_test).to_parquet(test_path, index=False)
+        _replace_inf_with_nan(X_train).to_csv(train_path, index=False)
+        _replace_inf_with_nan(X_test).to_csv(test_path, index=False)
 
         command = [
             worker_python,
@@ -261,8 +261,8 @@ def _featuretools_generate(X_train, X_test):
                 f"{completed.returncode}:\n{details}"
             )
 
-        train_matrix = pd.read_parquet(train_out)
-        test_matrix = pd.read_parquet(test_out)
+        train_matrix = pd.read_csv(train_out, low_memory=False)
+        test_matrix = pd.read_csv(test_out, low_memory=False)
         metadata = json.loads(metadata_path.read_text())
 
     seconds = time.perf_counter() - started
@@ -276,7 +276,8 @@ def _featuretools_generate(X_train, X_test):
             ),
             "generator_note": (
                 "Featuretools 1.31.0 runs in an isolated supported "
-                "Python 3.12 / pandas 2.2 worker; DFS defaults; n_jobs=-1."
+                "Python 3.12 / pandas 2.2 worker; DFS defaults; n_jobs=-1; "
+                "temporary CSV is used only for cross-Python IPC."
             ),
         }
     )
