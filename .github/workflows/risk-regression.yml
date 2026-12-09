@@ -1,0 +1,59 @@
+name: Risk regression benchmark
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/risk-regression.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: risk-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python -m pip install --upgrade pip "maturin>=1.16,<2"
+      - run: python -m pip install -e ".[risk-benchmark]"
+      - name: Install latest ace-varclus
+        run: |
+          git clone --depth 1 https://github.com/lucasacebedo/ace-varclus.git .bench_deps/ace-varclus
+          cd .bench_deps/ace-varclus
+          python -m pip install -e .
+      - name: Run five-dataset regression benchmark
+        env:
+          RAYON_NUM_THREADS: "4"
+          OMP_NUM_THREADS: "4"
+          OPENBLAS_NUM_THREADS: "4"
+          MKL_NUM_THREADS: "4"
+          NUMEXPR_NUM_THREADS: "4"
+          PYTHONHASHSEED: "0"
+        run: |
+          python benchmarks/risk_suite.py \
+            --datasets polish_bankruptcy_5y,home_credit_main,german_credit,taiwan_default,vehicle_loan_default \
+            --output-dir benchmarks/results/risk-regression
+      - name: Publish summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f benchmarks/results/risk-regression/SUMMARY.md ]; then
+            cat benchmarks/results/risk-regression/SUMMARY.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload benchmark
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: risk-regression
+          path: benchmarks/results/risk-regression
+          if-no-files-found: warn
