@@ -28,13 +28,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: python -m pip install --upgrade pip "maturin>=1.16,<2"
       - run: python -m pip install -e ".[risk-benchmark]"
-      - run: maturin develop --release
       - name: Build ace-varclus native dependency
         run: |
           git clone --depth 1 https://github.com/lucasacebedo/ace-varclus.git .bench_deps/ace-varclus
           cd .bench_deps/ace-varclus
           python -m pip install -e .
-          maturin develop --release
       - name: Run 153-dataset robustness arena
         env:
           RAYON_NUM_THREADS: "4"
