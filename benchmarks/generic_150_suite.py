@@ -219,6 +219,12 @@ def run_one(openml_id: int, seed: int) -> dict[str, Any]:
             len(selector.selected_feature_indices_)
         )
         record["varclus_output_columns"] = int(np.asarray(selected_train).shape[1])
+        clusters = list(getattr(selector.cluster_model_, "clusters", []))
+        record["varclus_clusters"] = int(len(clusters))
+        record["varclus_cluster_sizes"] = [
+            [int(cluster_id), int(len(cluster))]
+            for cluster_id, cluster in enumerate(clusters)
+        ]
 
         if len(selected_train) != len(X_train) or len(selected_test) != len(X_test):
             raise RuntimeError("row-count drift after transform")
@@ -337,6 +343,9 @@ def main() -> int:
                     "fe_total_seconds": record.get("fe_total_seconds"),
                     "derived_cells_per_second": record.get("fe_derived_cells_per_second"),
                     "varclus_seconds": record.get("varclus_total_seconds"),
+                    "varclus_selected_features": record.get("varclus_selected_features"),
+                    "varclus_clusters": record.get("varclus_clusters"),
+                    "varclus_cluster_sizes": record.get("varclus_cluster_sizes"),
                     "status": record.get("status"),
                     "error_stage": record.get("error_stage"),
                     "error": record.get("error"),
