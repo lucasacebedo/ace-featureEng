@@ -12,7 +12,7 @@ from sklearn.base import BaseEstimator, TransformerMixin
 from . import _reference
 from .budget import ExecutionPreview, PlanEstimate, choose_effort, policy_for
 from .planner import apply_directive, apply_series_directive, build_context, request_directive
-from .quality import rank_binary_features, stratified_sample_indices
+from .quality import rank_binary_features, select_complementary_features, stratified_sample_indices
 from .temporal import (
     TEMPORAL_METRICS,
     TemporalGroup,
@@ -531,15 +531,39 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             quality_rank_seconds = time.perf_counter() - t_stage
             ranked_full = [item.index for item in quality]
             self.feature_quality_ = [item.as_dict() for item in quality]
-            selected: set[int] = set()
+            selection_specs = list(specs) + [
+                {
+                    "family": "temporal_series",
+                    "inputs": list(
+                        temporal_groups[
+                            min(
+                                index // max(len(TEMPORAL_METRICS), 1),
+                                max(len(temporal_groups) - 1, 0),
+                            )
+                        ].inputs
+                    ) if temporal_groups else [],
+                }
+                for index in range(len(all_temporal_names))
+            ]
+            selected_order = select_complementary_features(
+                discovered,
+                quality,
+                selection_specs,
+                max_keep=final_cap,
+            )
+            selected = set(selected_order)
             for index in ranked_full:
                 if len(selected) >= final_cap:
                     break
-                selected.add(index)
+                if index not in selected:
+                    selected.add(index)
+                    selected_order.append(index)
             for index in range(len(discovered_names)):
                 if len(selected) >= min(final_cap, 8):
                     break
-                selected.add(index)
+                if index not in selected:
+                    selected.add(index)
+                    selected_order.append(index)
             selected_order = [
                 i for i in range(len(discovered_names)) if i in selected
             ]

@@ -81,3 +81,36 @@ def test_rank_sum_gini_matches_sklearn_auc_with_ties():
     expected = abs(2.0 * roc_auc_score(y, score) - 1.0)
     actual = _abs_gini_rank_sum(y, score)
     assert abs(actual - expected) < 1e-12
+
+
+
+def test_complementary_selection_penalizes_duplicate_signal():
+    rng = np.random.default_rng(20261209)
+    y = rng.integers(0, 2, size=3000)
+    strong = y + rng.normal(scale=0.25, size=len(y))
+    duplicate = strong + rng.normal(scale=0.01, size=len(y))
+    complementary = 0.45 * y + rng.normal(scale=0.55, size=len(y))
+    noise = rng.normal(size=len(y))
+    matrix = np.column_stack([strong, duplicate, complementary, noise])
+    quality = rank_binary_features(
+        matrix,
+        y,
+        ["strong", "duplicate", "complementary", "noise"],
+        folds=3,
+        random_state=7,
+    )
+    specs = [
+        {"family": "shape", "inputs": [0]},
+        {"family": "shape", "inputs": [0]},
+        {"family": "ratio", "inputs": [1, 2]},
+        {"family": "shape", "inputs": [3]},
+    ]
+    selected = select_complementary_features(
+        matrix,
+        quality,
+        specs,
+        max_keep=2,
+    )
+    assert 0 in selected
+    assert 2 in selected
+    assert 1 not in selected

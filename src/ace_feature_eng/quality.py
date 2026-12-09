@@ -219,3 +219,115 @@ def choose_quality_survivors(
 ) -> set[int]:
     survivors = [q.index for q in quality if q.stable_gini >= min_stable_gini]
     return set(survivors[:max_keep])
+
+
+def select_complementary_features(
+    matrix: np.ndarray,
+    quality: list[FeatureQuality],
+    specs: list[dict[str, object]],
+    *,
+    max_keep: int,
+    correlation_penalty: float = 0.20,
+    input_overlap_penalty: float = 0.10,
+    family_penalty: float = 0.04,
+    candidate_pool_multiplier: int = 4,
+) -> list[int]:
+    """Greedy quality-first selection with lightweight redundancy control.
+
+    Stable OOF Gini remains the dominant score. Redundancy is penalized using
+    absolute Pearson correlation on finite standardized discovery values,
+    overlap in source inputs, and repeated transformation families. The search
+    is limited to the strongest univariate candidates so quality remains the
+    primary objective and runtime stays bounded.
+    """
+    if max_keep <= 0 or not quality:
+        return []
+
+    X = np.asarray(matrix, dtype=np.float64)
+    by_index = {item.index: item for item in quality}
+    ranked = [item.index for item in quality]
+    pool_size = min(
+        len(ranked),
+        max(max_keep, int(max_keep) * max(1, int(candidate_pool_multiplier))),
+    )
+    pool = ranked[:pool_size]
+    if len(pool) <= max_keep:
+        return pool
+
+    values = X[:, pool].copy()
+    finite = np.isfinite(values)
+    counts = finite.sum(axis=0)
+    means = np.divide(
+        np.where(finite, values, 0.0).sum(axis=0),
+        np.maximum(counts, 1),
+    )
+    values = np.where(finite, values, means)
+    scales = values.std(axis=0)
+    scales = np.where(scales > 1e-12, scales, 1.0)
+    values = (values - means) / scales
+    denom = max(values.shape[0], 1)
+    corr = np.clip((values.T @ values) / denom, -1.0, 1.0)
+    corr = np.abs(corr)
+
+    pool_position = {feature: pos for pos, feature in enumerate(pool)}
+    inputs = {
+        index: frozenset(int(v) for v in specs[index].get("inputs", []))
+        for index in pool
+        if index < len(specs)
+    }
+    families = {
+        index: str(specs[index].get("family", ""))
+        for index in pool
+        if index < len(specs)
+    }
+
+    selected: list[int] = [pool[0]]
+    remaining = set(pool[1:])
+    family_counts: dict[str, int] = {}
+    first_family = families.get(pool[0], "")
+    if first_family:
+        family_counts[first_family] = 1
+
+    while remaining and len(selected) < max_keep:
+        best_feature = None
+        best_score = -np.inf
+        for feature in remaining:
+            quality_item = by_index[feature]
+            pos = pool_position[feature]
+            selected_pos = [pool_position[item] for item in selected]
+            max_corr = float(np.max(corr[pos, selected_pos])) if selected_pos else 0.0
+
+            feature_inputs = inputs.get(feature, frozenset())
+            max_overlap = 0.0
+            if feature_inputs:
+                for chosen in selected:
+                    chosen_inputs = inputs.get(chosen, frozenset())
+                    union = feature_inputs | chosen_inputs
+                    if union:
+                        max_overlap = max(
+                            max_overlap,
+                            len(feature_inputs & chosen_inputs) / len(union),
+                        )
+
+            family = families.get(feature, "")
+            repeated_family = family_counts.get(family, 0) if family else 0
+            score = (
+                float(quality_item.stable_gini)
+                + 0.15 * float(quality_item.mean_gini)
+                - correlation_penalty * max_corr
+                - input_overlap_penalty * max_overlap
+                - family_penalty * min(repeated_family, 3)
+            )
+            if score > best_score:
+                best_score = score
+                best_feature = feature
+
+        if best_feature is None:
+            break
+        selected.append(best_feature)
+        remaining.remove(best_feature)
+        family = families.get(best_feature, "")
+        if family:
+            family_counts[family] = family_counts.get(family, 0) + 1
+
+    return selected
