@@ -210,6 +210,7 @@ def _feature_engine_generate(X_train, X_test, y_train, *, seed: int, fit_limit: 
 def _featuretools_frame(frame):
     result = _replace_inf_with_nan(frame.copy()).reset_index(drop=True)
     result.insert(0, "__row_id", np.arange(len(result), dtype=np.int64))
+    result.ww.init(name="data", index="__row_id")
     return result
 
 
@@ -225,11 +226,7 @@ def _featuretools_generate(X_train, X_test):
             category=UserWarning,
         )
         train_es = ft.EntitySet(id="train_es")
-        train_es = train_es.add_dataframe(
-            dataframe_name="data",
-            dataframe=train_ft,
-            index="__row_id",
-        )
+        train_es = train_es.add_dataframe(dataframe=train_ft)
         train_matrix, defs = ft.dfs(
             entityset=train_es,
             target_dataframe_name="data",
@@ -237,11 +234,7 @@ def _featuretools_generate(X_train, X_test):
         )
 
         test_es = ft.EntitySet(id="test_es")
-        test_es = test_es.add_dataframe(
-            dataframe_name="data",
-            dataframe=test_ft,
-            index="__row_id",
-        )
+        test_es = test_es.add_dataframe(dataframe=test_ft)
         test_matrix = ft.calculate_feature_matrix(
             features=defs,
             entityset=test_es,
