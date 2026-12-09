@@ -8,6 +8,7 @@ def test_benchmark_scripts_parse() -> None:
     root = Path(__file__).resolve().parents[1]
     paths = [
         root / "benchmarks" / "three_way_risk_benchmark.py",
+        root / "benchmarks" / "ace_ablation_benchmark.py",
         root / "benchmarks" / "risk_suite.py",
         root / "benchmarks" / "risk_model_quality.py",
     ]
