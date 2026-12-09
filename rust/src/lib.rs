@@ -80,9 +80,9 @@ fn transform_cpu<'py>(
         cpu::transform(data, rows, cols, &specs)
     } else {
         let owned = view.as_standard_layout().into_owned();
-        let data = owned
-            .as_slice()
-            .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
+        let data = owned.as_slice().ok_or_else(|| {
+            PyValueError::new_err("failed to obtain standard contiguous buffer")
+        })?;
         py.detach(|| cpu::transform(data, rows, cols, &specs))
     };
     let array = numpy::ndarray::Array2::from_shape_vec((rows, specs.len()), result)
@@ -109,9 +109,9 @@ fn transform_temporal_cpu<'py>(
         temporal::transform(data, rows, cols, &groups)
     } else {
         let owned = view.as_standard_layout().into_owned();
-        let data = owned
-            .as_slice()
-            .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
+        let data = owned.as_slice().ok_or_else(|| {
+            PyValueError::new_err("failed to obtain standard contiguous buffer")
+        })?;
         py.detach(|| temporal::transform(data, rows, cols, &groups))
     };
     let array = numpy::ndarray::Array2::from_shape_vec((rows, output_width), result)
