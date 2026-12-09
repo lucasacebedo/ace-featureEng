@@ -162,3 +162,28 @@ def test_fallback_identity_is_not_used_when_normal_grammar_has_candidates():
         quality_filter=False,
     ).fit(X)
     assert not eng.fallback_plan_used_
+
+
+def test_identity_fallback_preserves_fractional_categories():
+    rng = np.random.default_rng(91)
+    n = 591
+    values = np.asarray([0.1, 0.2, 0.3, 0.4, 0.5], dtype=float)
+    X = pd.DataFrame(
+        {
+            f"x{j}": rng.choice(values + j * 0.01, size=n)
+            for j in range(6)
+        }
+    )
+    eng = AceFeatureEngineer(
+        backend="python",
+        keep_original=False,
+        quality_filter=False,
+        random_state=91,
+    )
+    out = eng.fit_transform(X)
+
+    assert eng.fallback_plan_used_
+    assert out.shape[1] == X.shape[1]
+    assert all(isinstance(out[col].dtype, pd.CategoricalDtype) for col in out.columns)
+    observed = out["x0_identity"].astype(float).to_numpy()
+    np.testing.assert_allclose(observed, X["x0"].to_numpy())

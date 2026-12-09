@@ -736,11 +736,16 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         )
         for spec in self.feature_specs_:
             if spec["output_kind"] in {"category_code", "flag"}:
-                generated_frame[spec["name"]] = (
-                    generated_frame[spec["name"]]
-                    .astype("Int64")
-                    .astype("category")
-                )
+                values = generated_frame[spec["name"]]
+                if spec.get("family") == "identity_fallback":
+                    # Low-cardinality numeric inputs may legitimately contain
+                    # fractional category values. Preserve them exactly instead
+                    # of forcing a lossy/invalid Int64 cast.
+                    generated_frame[spec["name"]] = values.astype("category")
+                else:
+                    generated_frame[spec["name"]] = (
+                        values.astype("Int64").astype("category")
+                    )
 
         result = (
             pd.concat([frame, generated_frame], axis=1)
