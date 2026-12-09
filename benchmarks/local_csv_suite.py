@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import train_test_split
 from varclus_ace import VarClusACE
 
@@ -39,6 +40,51 @@ def read_csv_robust(path: Path) -> tuple[pd.DataFrame, str, str]:
             errors.append(f"{encoding}/{sep}: {exc}")
     raise RuntimeError("Could not read CSV: " + " | ".join(errors))
 
+
+
+def top_binary_gini(
+    frame: pd.DataFrame,
+    y: np.ndarray,
+    *,
+    top_n: int = 10,
+) -> dict[str, float]:
+    if len(np.unique(y)) != 2 or frame.shape[1] == 0:
+        return {
+            "top1_gini": float("nan"),
+            "top10_mean_gini": float("nan"),
+        }
+
+    scores: list[float] = []
+    for column in frame.columns:
+        series = pd.to_numeric(frame[column], errors="coerce")
+        values = series.to_numpy(dtype=np.float64)
+        finite = np.isfinite(values)
+        if finite.sum() < 2:
+            continue
+        observed = values[finite]
+        if float(np.nanstd(observed)) <= 1e-12:
+            continue
+        fill = float(np.nanmedian(observed))
+        clean = np.where(finite, values, fill)
+        try:
+            auc = float(roc_auc_score(y, clean))
+        except ValueError:
+            continue
+        gini = abs(2.0 * auc - 1.0)
+        scores.append(gini)
+
+    if not scores:
+        return {
+            "top1_gini": float("nan"),
+            "top10_mean_gini": float("nan"),
+        }
+
+    scores.sort(reverse=True)
+    top = scores[: min(top_n, len(scores))]
+    return {
+        "top1_gini": float(scores[0]),
+        "top10_mean_gini": float(np.mean(top)),
+    }
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -126,6 +172,14 @@ def main() -> int:
         + varclus_test_transform_seconds
     )
 
+    quality_raw = top_binary_gini(X_train, y_train)
+    quality_fe = top_binary_gini(fe_train, y_train)
+    selected_train_frame = pd.DataFrame(
+        selected_train,
+        columns=[str(column) for column in selector.get_feature_names_out()],
+    )
+    quality_varclus = top_binary_gini(selected_train_frame, y_train)
+
     clusters = list(selector.cluster_model_.clusters)
     cluster_sizes = [
         (int(cluster_id), int(len(cluster)))
@@ -177,6 +231,12 @@ def main() -> int:
         ),
         "varclus_clusters": int(len(clusters)),
         "varclus_cluster_sizes": cluster_sizes,
+        "raw_top1_gini": quality_raw["top1_gini"],
+        "raw_top10_mean_gini": quality_raw["top10_mean_gini"],
+        "fe_top1_gini": quality_fe["top1_gini"],
+        "fe_top10_mean_gini": quality_fe["top10_mean_gini"],
+        "varclus_top1_gini": quality_varclus["top1_gini"],
+        "varclus_top10_mean_gini": quality_varclus["top10_mean_gini"],
         "varclus_backend": str(getattr(selector, "backend_", "")),
         "varclus_backend_reason": str(
             getattr(selector, "backend_reason_", "")
