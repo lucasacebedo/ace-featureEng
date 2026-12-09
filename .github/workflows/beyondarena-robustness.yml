@@ -16,8 +16,8 @@ permissions:
   issues: write
 
 concurrency:
-  group: beyondarena-robustness-${{ github.ref }}
-  cancel-in-progress: true
+  group: beyondarena-robustness-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   beyondarena-lite:
