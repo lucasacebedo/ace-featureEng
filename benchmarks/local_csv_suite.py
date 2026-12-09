@@ -134,10 +134,12 @@ def main() -> int:
     t0 = time.perf_counter()
     fe_train = fe.transform(X_train)
     fe_train_transform_seconds = time.perf_counter() - t0
+    fe_train_internal = dict(getattr(fe, "last_transform_timings_", {}))
 
     t0 = time.perf_counter()
     fe_test = fe.transform(X_test)
     fe_test_transform_seconds = time.perf_counter() - t0
+    fe_test_internal = dict(getattr(fe, "last_transform_timings_", {}))
 
     fe_train = pd.DataFrame(fe_train).reset_index(drop=True)
     fe_test = pd.DataFrame(fe_test).reset_index(drop=True)
@@ -208,6 +210,8 @@ def main() -> int:
         "fe_discovery_seconds": float(fe_fit_seconds),
         "fe_materialization_seconds": float(materialization_seconds),
         "fe_total_seconds": float(fe_total_seconds),
+        "fe_train_internal_timings": fe_train_internal,
+        "fe_test_internal_timings": fe_test_internal,
         "derived_cells": derived_cells,
         "derived_cells_per_second": float(
             derived_cells / max(materialization_seconds, 1e-12)
