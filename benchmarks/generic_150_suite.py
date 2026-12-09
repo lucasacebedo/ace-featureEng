@@ -23,7 +23,9 @@ from generic_150_datasets import OPENML_GENERIC_150_IDS
 truststore.inject_into_ssl()
 
 
-def load_openml(openml_id: int) -> tuple[pd.DataFrame, pd.Series, str]:
+def load_openml(
+    openml_id: int,
+) -> tuple[pd.DataFrame, pd.Series, str, str]:
     dataset = openml.datasets.get_dataset(
         openml_id,
         download_data=True,
@@ -33,14 +35,39 @@ def load_openml(openml_id: int) -> tuple[pd.DataFrame, pd.Series, str]:
     if not target:
         raise ValueError("dataset has no default target")
 
-    X, y, _, _ = dataset.get_data(target=str(target), dataset_format="dataframe")
+    dataframe_error: Exception | None = None
+    try:
+        X, y, _, _ = dataset.get_data(
+            target=str(target),
+            dataset_format="dataframe",
+        )
+        load_mode = "dataframe"
+    except Exception as exc:
+        dataframe_error = exc
+        try:
+            X, y, _, names = dataset.get_data(
+                target=str(target),
+                dataset_format="array",
+            )
+            X = pd.DataFrame(
+                X,
+                columns=[str(column) for column in names],
+            )
+            y = pd.Series(y)
+            load_mode = "array-fallback"
+        except Exception as array_exc:
+            raise RuntimeError(
+                "OpenML materialization failed in dataframe and array modes: "
+                f"dataframe={dataframe_error}; array={array_exc}"
+            ) from array_exc
+
     X = pd.DataFrame(X).reset_index(drop=True)
     X.columns = [str(column) for column in X.columns]
     y = pd.Series(y).reset_index(drop=True)
     valid = ~y.isna()
     X = X.loc[valid].reset_index(drop=True)
     y = y.loc[valid].reset_index(drop=True)
-    return X, y, str(dataset.name)
+    return X, y, str(dataset.name), load_mode
 
 
 def dataset_profile(X: pd.DataFrame, y: pd.Series) -> dict[str, Any]:
@@ -84,9 +111,10 @@ def run_one(openml_id: int, seed: int) -> dict[str, Any]:
 
     try:
         started = time.perf_counter()
-        X, y_raw, name = load_openml(openml_id)
+        X, y_raw, name, load_mode = load_openml(openml_id)
         record["load_seconds"] = time.perf_counter() - started
         record["name"] = name
+        record["load_mode"] = load_mode
         record.update(dataset_profile(X, y_raw))
 
         y = encode_target(y_raw)
@@ -186,7 +214,7 @@ def run_one(openml_id: int, seed: int) -> dict[str, Any]:
         record["status"] = "ok"
 
     except Exception as exc:
-        record["status"] = "error"
+        record["status"] = "source_error" if stage == "load" else "error"
         record["error_stage"] = stage
         record["error_type"] = type(exc).__name__
         record["error"] = str(exc)
@@ -202,11 +230,22 @@ def write_outputs(records: list[dict[str, Any]], output_dir: Path) -> None:
     frame.to_csv(output_dir / "datasets.csv", index=False)
 
     ok = frame.loc[frame["status"] == "ok"] if not frame.empty else frame
+    source_errors = (
+        frame.loc[frame["status"] == "source_error"]
+        if not frame.empty
+        else frame
+    )
+    library_errors = (
+        frame.loc[frame["status"] == "error"]
+        if not frame.empty
+        else frame
+    )
     summary = {
         "generated_utc": datetime.now(UTC).isoformat(),
         "attempted": int(len(frame)),
         "ok": int(len(ok)),
-        "errors": int(len(frame) - len(ok)),
+        "source_errors": int(len(source_errors)),
+        "library_errors": int(len(library_errors)),
         "median_fe_seconds": (
             float(ok["fe_total_seconds"].median())
             if len(ok) and "fe_total_seconds" in ok else None
@@ -274,9 +313,22 @@ def main() -> int:
         write_outputs(records, output_dir)
 
     ok = sum(record["status"] == "ok" for record in records)
-    print(f"Completed datasets: {ok} / {len(records)}", flush=True)
+    source_errors = sum(
+        record["status"] == "source_error"
+        for record in records
+    )
+    library_errors = sum(
+        record["status"] == "error"
+        for record in records
+    )
+    print(
+        f"Completed datasets: {ok} / {len(records)}; "
+        f"source errors: {source_errors}; "
+        f"ACE errors: {library_errors}",
+        flush=True,
+    )
     print(f"Results: {output_dir}", flush=True)
-    return 0 if ok == len(records) else 2
+    return 0 if library_errors == 0 else 2
 
 
 if __name__ == "__main__":
