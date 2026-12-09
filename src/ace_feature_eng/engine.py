@@ -115,6 +115,52 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             reverse=True,
         )
 
+    def _fallback_identity_specs(
+        self,
+        names: list[str],
+    ) -> list[dict[str, Any]]:
+        """Guarantee a non-empty numeric representation when discovery finds nothing.
+
+        This path is intentionally dormant for ordinary datasets. It is activated
+        only when both the feature grammar and temporal planner return zero
+        candidates, which can happen on tiny categorical-only tables.
+        """
+        specs: list[dict[str, Any]] = []
+        cap = min(
+            len(names),
+            self.max_features or self.auto_config_.max_features,
+        )
+        for index, (name, role, unique) in enumerate(
+            zip(names, self.roles_, self.unique_counts_, strict=True)
+        ):
+            if len(specs) >= cap:
+                break
+            if role == "flag":
+                output_kind = "flag"
+            elif role in {
+                "segment",
+                "status",
+                "category",
+                "identifier",
+                "date",
+            }:
+                output_kind = "category_code"
+            else:
+                output_kind = "numeric"
+            specs.append(
+                {
+                    "name": f"{_reference._clean(name)}_identity",
+                    "family": "identity_fallback",
+                    "operator": "identity",
+                    "inputs": [index],
+                    "depth": 1,
+                    "estimated_cardinality": int(unique),
+                    "output_kind": output_kind,
+                    "priority": -100.0,
+                }
+            )
+        return specs
+
     def _candidate_plan(
         self,
         frame: pd.DataFrame,
@@ -142,6 +188,10 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         directive = request_directive(self.planner, context, self.planner_callback)
         specs = apply_directive(specs, directive)
         temporal_groups = apply_series_directive(temporal_groups, directive)
+        self.fallback_plan_used_ = False
+        if not specs and not temporal_groups and names:
+            specs = self._fallback_identity_specs(names)
+            self.fallback_plan_used_ = bool(specs)
         self.planner_context_ = context.as_dict()
         self.planner_directive_ = directive
         return specs, temporal_groups
@@ -896,6 +946,7 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 group.as_dict() for group in self.temporal_groups_
             ],
             "generated": len(self.generated_feature_names_),
+            "fallback_plan_used": bool(getattr(self, "fallback_plan_used_", False)),
             "config": self.auto_config_.__dict__,
             "quality": self.feature_quality_[:20],
         }

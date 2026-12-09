@@ -113,3 +113,25 @@ def test_native_generic_grammar_matches_reference_shape():
     actual = json.loads(native().plan_feature_specs(names, roles, uniques, 5910))
     assert [item["name"] for item in actual] == [item["name"] for item in expected]
     assert [item["family"] for item in actual] == [item["family"] for item in expected]
+
+
+def test_native_identity_matches_reference():
+    matrix = np.asarray(
+        [[1.0, 10.0], [np.nan, 20.0], [3.0, 30.0]],
+        dtype=np.float64,
+    )
+    specs = [
+        {
+            "name": "x_identity",
+            "family": "identity_fallback",
+            "operator": "identity",
+            "inputs": [0],
+            "depth": 1,
+            "estimated_cardinality": 3,
+            "output_kind": "numeric",
+            "priority": -100.0,
+        }
+    ]
+    expected = _reference.transform_reference(matrix, specs)
+    actual = np.asarray(native().transform_cpu(matrix, json.dumps(specs)))
+    np.testing.assert_allclose(actual, expected, equal_nan=True)

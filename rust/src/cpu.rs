@@ -51,6 +51,7 @@ where
     F: Fn(usize) -> f64,
 {
     match spec.operator {
+        Operator::Identity => value(spec.inputs[0]),
         Operator::SafeRatio => {
             let numerator = value(spec.inputs[0]);
             let denominator = value(spec.inputs[1]);

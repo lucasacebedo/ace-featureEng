@@ -129,3 +129,36 @@ def test_matrix_only_normalizes_homogeneous_numeric_dataframe_to_c_layout():
     matrix = _matrix_only(frame)
     assert matrix.flags.c_contiguous
     np.testing.assert_array_equal(matrix, base)
+
+
+def test_categorical_only_tiny_table_never_returns_zero_features():
+    rng = np.random.default_rng(77)
+    n = 591
+    X = pd.DataFrame(
+        {
+            f"cat_{j}": [f"value_{j}_{i}" for i in rng.integers(0, 250, size=n)]
+            for j in range(6)
+        }
+    )
+    eng = AceFeatureEngineer(
+        backend="python",
+        keep_original=False,
+        quality_filter=False,
+        random_state=77,
+    )
+    out = eng.fit_transform(X)
+
+    assert eng.fallback_plan_used_
+    assert out.shape[0] == n
+    assert out.shape[1] == 6
+    assert all(name.endswith("_identity") for name in out.columns)
+
+
+def test_fallback_identity_is_not_used_when_normal_grammar_has_candidates():
+    X = sample_frame(300)
+    eng = AceFeatureEngineer(
+        backend="python",
+        keep_original=False,
+        quality_filter=False,
+    ).fit(X)
+    assert not eng.fallback_plan_used_

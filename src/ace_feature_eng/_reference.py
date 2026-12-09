@@ -357,7 +357,9 @@ def transform_reference(matrix: np.ndarray, specs: list[dict[str, Any]]) -> np.n
         inputs = spec["inputs"]
         op = spec["operator"]
         a = matrix[:, inputs[0]]
-        if op == "safe_ratio":
+        if op == "identity":
+            y = a
+        elif op == "safe_ratio":
             b = matrix[:, inputs[1]]
             with np.errstate(divide="ignore", invalid="ignore"):
                 y = np.where(np.isfinite(a) & np.isfinite(b) & (np.abs(b) > eps), a / b, np.nan)
