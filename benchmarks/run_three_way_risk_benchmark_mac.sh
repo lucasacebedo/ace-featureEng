@@ -23,8 +23,33 @@ if [ ! -x "$VENV/bin/python" ]; then
 fi
 
 source "$VENV/bin/activate"
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  LIBOMP_CANDIDATES=(
+    "/opt/homebrew/opt/libomp/lib/libomp.dylib"
+    "/usr/local/opt/libomp/lib/libomp.dylib"
+  )
+  LIBOMP_FOUND=0
+  for candidate in "${LIBOMP_CANDIDATES[@]}"; do
+    if [ -f "$candidate" ]; then
+      LIBOMP_FOUND=1
+      break
+    fi
+  done
+  if [ "$LIBOMP_FOUND" -eq 0 ]; then
+    if command -v brew >/dev/null 2>&1; then
+      echo "Installing Homebrew libomp required by XGBoost..."
+      brew install libomp
+    else
+      echo "ERROR: XGBoost on macOS requires libomp." >&2
+      echo "Install Homebrew and run: brew install libomp" >&2
+      exit 1
+    fi
+  fi
+fi
+
 python -m pip install --upgrade pip "maturin>=1.16,<2"
-python -m pip install --upgrade "setuptools<82"
+python -m pip install --upgrade "setuptools<81"
 python -m pip install -e ".[comparison-benchmark]"
 maturin develop --release
 
