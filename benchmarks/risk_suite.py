@@ -546,10 +546,39 @@ def benchmark_one(
         nonlinear_details["stage"] = "nonlinear_synergy"
         variable_tables.append(nonlinear_details)
 
+    sas_cluster_summary = dict(getattr(selector.cluster_model_, "sas_summary", {}) or {})
     generated_set = set(generated_names)
     record.update(
         {
             "varclus_backend": getattr(selector, "backend_", None),
+            "varclus_clusters": int(len(selector.cluster_model_.clusters)),
+            "varclus_sas_total_variation_explained": sas_cluster_summary.get(
+                "total_variation_explained"
+            ),
+            "varclus_sas_proportion_variation_explained": sas_cluster_summary.get(
+                "proportion_variation_explained"
+            ),
+            "varclus_sas_min_cluster_proportion_explained": sas_cluster_summary.get(
+                "minimum_cluster_proportion_explained"
+            ),
+            "varclus_sas_max_second_eigenvalue": sas_cluster_summary.get(
+                "maximum_second_eigenvalue"
+            ),
+            "varclus_sas_min_rs_own": sas_cluster_summary.get(
+                "minimum_rs_own"
+            ),
+            "varclus_sas_max_one_minus_r2_ratio": sas_cluster_summary.get(
+                "maximum_one_minus_r2_ratio"
+            ),
+            "varclus_mean_abs_within_cluster_corr": sas_cluster_summary.get(
+                "mean_abs_within_cluster_correlation"
+            ),
+            "varclus_mean_abs_between_cluster_corr": sas_cluster_summary.get(
+                "mean_abs_between_cluster_correlation"
+            ),
+            "varclus_mean_abs_intercluster_component_corr": sas_cluster_summary.get(
+                "mean_abs_intercluster_component_correlation"
+            ),
             "varclus_device": getattr(selector, "device_", None),
             "varclus_backend_reason": getattr(selector, "backend_reason_", None),
             "varclus_fit_seconds": float(varclus_fit_seconds),
@@ -603,9 +632,13 @@ def _markdown_summary(results: pd.DataFrame, info: dict[str, Any]) -> str:
         "fe_generated_features",
         "fe_total_compute_seconds",
         "fe_generated_top10_mean_gini",
+        "varclus_clusters",
         "varclus_selected_features",
         "varclus_total_compute_seconds",
         "varclus_selected_top10_mean_gini",
+        "varclus_mean_abs_within_cluster_corr",
+        "varclus_mean_abs_between_cluster_corr",
+        "varclus_sas_max_one_minus_r2_ratio",
         "model_full_gini",
         "model_min_features_99pct_gini",
         "model_low_gini_synergy_count",
@@ -747,9 +780,13 @@ def main() -> int:
                     "fe_generated_features": record.get("fe_generated_features"),
                     "fe_seconds": record.get("fe_total_compute_seconds"),
                     "fe_top10_gini": record.get("fe_generated_top10_mean_gini"),
+                    "varclus_clusters": record.get("varclus_clusters"),
                     "varclus_selected_features": record.get("varclus_selected_features"),
                     "varclus_seconds": record.get("varclus_total_compute_seconds"),
                     "varclus_top10_gini": record.get("varclus_selected_top10_mean_gini"),
+                    "varclus_within_corr": record.get("varclus_mean_abs_within_cluster_corr"),
+                    "varclus_between_corr": record.get("varclus_mean_abs_between_cluster_corr"),
+                    "varclus_max_rs_ratio": record.get("varclus_sas_max_one_minus_r2_ratio"),
                     "model_full_gini": record.get("model_full_gini"),
                     "model_min_features_95pct_gini": record.get("model_min_features_95pct_gini"),
                     "model_min_features_99pct_gini": record.get("model_min_features_99pct_gini"),
