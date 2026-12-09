@@ -226,7 +226,10 @@ def _featuretools_generate(X_train, X_test):
             category=UserWarning,
         )
         train_es = ft.EntitySet(id="train_es")
-        train_es = train_es.add_dataframe(dataframe=train_ft)
+        train_es = train_es.add_dataframe(
+            dataframe_name="data",
+            dataframe=train_ft,
+        )
         train_matrix, defs = ft.dfs(
             entityset=train_es,
             target_dataframe_name="data",
@@ -234,7 +237,10 @@ def _featuretools_generate(X_train, X_test):
         )
 
         test_es = ft.EntitySet(id="test_es")
-        test_es = test_es.add_dataframe(dataframe=test_ft)
+        test_es = test_es.add_dataframe(
+            dataframe_name="data",
+            dataframe=test_ft,
+        )
         test_matrix = ft.calculate_feature_matrix(
             features=defs,
             entityset=test_es,
