@@ -131,7 +131,7 @@ def _fit_shared_encoder(train: pd.DataFrame, test: pd.DataFrame):
 
 def _lasso_select(X_train, X_test, y_train, names, *, seed: int, fit_limit: int):
     fit_idx = _stratified_indices(y_train, fit_limit, seed)
-    model = LogisticRegression(penalty="l1", solver="saga", C=1.0, max_iter=500, random_state=seed)
+    model = LogisticRegression(solver="saga", l1_ratio=1.0, C=1.0, max_iter=500, random_state=seed)
     started = time.perf_counter()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", ConvergenceWarning)
