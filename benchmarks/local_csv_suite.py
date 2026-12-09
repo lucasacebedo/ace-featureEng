@@ -132,6 +132,11 @@ def main() -> int:
         for cluster_id, cluster in enumerate(clusters)
     ]
 
+    varclus_timings = {
+        str(key): float(value)
+        for key, value in getattr(selector, "timings_", {}).items()
+    }
+
     result = {
         "file": str(path),
         "encoding": encoding,
@@ -163,6 +168,7 @@ def main() -> int:
             varclus_test_transform_seconds
         ),
         "varclus_total_seconds": float(varclus_total_seconds),
+        "varclus_internal_timings": varclus_timings,
         "varclus_selected_features": int(
             len(selector.selected_feature_indices_)
         ),
