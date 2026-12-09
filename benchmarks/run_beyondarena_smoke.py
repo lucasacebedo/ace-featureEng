@@ -80,14 +80,33 @@ def main() -> int:
     # methods=[] avoids downloading leaderboard artifacts: this run is about
     # robustness and timings of the ace libraries, not Arena ranking.
     context = BeyondArenaContext(methods=[], backend="native")
-    context.build_and_run_jobs(
-        experiments,
-        expname=str(args.results_dir / "tabarena_run"),
-        subset=subset,
-        new_result_prefix="[ace] ",
-        debug_mode=True,
-    )
-    return summarize(log_path, summary_path)
+    runner_error = None
+    try:
+        context.build_and_run_jobs(
+            experiments,
+            expname=str(args.results_dir / "tabarena_run"),
+            subset=subset,
+            new_result_prefix="[ace] ",
+            debug_mode=True,
+        )
+    except Exception as exc:
+        runner_error = {
+            "phase": "runner",
+            "status": "error",
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+        }
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(runner_error) + "\n")
+
+    exit_code = summarize(log_path, summary_path)
+    if runner_error is not None:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        summary["runner_error"] = runner_error
+        summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        print("RUNNER_ERROR=" + json.dumps(runner_error))
+        return 2
+    return exit_code
 
 
 if __name__ == "__main__":

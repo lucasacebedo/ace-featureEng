@@ -171,4 +171,5 @@ class AceRobustnessModel(AbstractModel):
         zeros = np.zeros((selected.shape[0], 1), dtype=np.float64)
         if self.problem_type == "regression":
             return np.asarray(self.model.predict(zeros))
-        return np.asarray(self.model.predict_proba(zeros))
+        raw = np.asarray(self.model.predict_proba(zeros))
+        return self._convert_proba_to_unified_form(raw)

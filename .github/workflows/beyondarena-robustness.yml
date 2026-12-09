@@ -49,9 +49,12 @@ jobs:
       - name: Install minimal BeyondArena stack
         run: |
           git clone --depth 1 https://github.com/autogluon/tabarena.git .bench_deps/tabarena
-          uv pip install --system --prerelease=allow             -e ".bench_deps/tabarena/packages/tabarena[data-foundry,search_spaces]"
+          uv pip install --system --prerelease=allow \
+            -e ".bench_deps/tabarena/packages/tabarena[data-foundry,search_spaces]"
 
       - name: Run BeyondArena-Lite slice
+        id: arena
+        continue-on-error: true
         env:
           RAYON_NUM_THREADS: "4"
           OMP_NUM_THREADS: "4"
@@ -60,7 +63,26 @@ jobs:
           NUMEXPR_NUM_THREADS: "4"
           PYTHONHASHSEED: "0"
         run: |
-          python benchmarks/run_beyondarena_smoke.py             --results-dir "benchmarks/results/beyondarena_${{ matrix.size }}"             --subset lite             --subset "${{ matrix.size }}"
+          python benchmarks/run_beyondarena_smoke.py \
+            --results-dir "benchmarks/results/beyondarena_${{ matrix.size }}" \
+            --subset lite \
+            --subset "${{ matrix.size }}"
+
+      - name: Publish diagnostic summary
+        if: always()
+        shell: bash
+        run: |
+          SUMMARY="benchmarks/results/beyondarena_${{ matrix.size }}/summary.json"
+          echo "## BeyondArena ${{ matrix.size }}" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$SUMMARY" ]; then
+            cat "$SUMMARY"
+            echo '~~~json' >> "$GITHUB_STEP_SUMMARY"
+            cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+            echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '{"summary":"missing"}'
+            echo "summary.json missing" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload diagnostics
         if: always()
@@ -69,3 +91,7 @@ jobs:
           name: beyondarena-${{ matrix.size }}
           path: benchmarks/results/beyondarena_${{ matrix.size }}
           if-no-files-found: warn
+
+      - name: Enforce robustness gate
+        if: always() && steps.arena.outcome == 'failure'
+        run: exit 1
