@@ -55,6 +55,17 @@ def _save(records: list[dict[str, Any]], out_dir: Path) -> None:
         ),
         "status_counts": frame["status"].value_counts(dropna=False).to_dict()
         if not frame.empty else {},
+        "errors": [
+            {
+                "openml_id": int(row["openml_id"]),
+                "name": row.get("name"),
+                "status": row.get("status"),
+                "error_type": row.get("error_type"),
+                "error": str(row.get("error", ""))[-1200:],
+            }
+            for row in records
+            if row.get("status") != "ok"
+        ],
     }
     (out_dir / "arena153_latest_summary.json").write_text(
         json.dumps(summary, indent=2, default=str)
@@ -261,7 +272,7 @@ def main() -> int:
 
     ok = sum(record["status"] == "ok" for record in records)
     print(f"Completed: {ok}/{len(records)} OK", flush=True)
-    return 0
+    return 0 if ok == len(records) else 2
 
 
 if __name__ == "__main__":
