@@ -7,13 +7,13 @@ import platform
 import subprocess
 import sys
 import time
+import tempfile
 import warnings
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import featuretools as ft
 import numpy as np
 import pandas as pd
 import psutil
@@ -64,7 +64,7 @@ def system_info() -> dict[str, Any]:
         "omp_threads": os.environ.get("OMP_NUM_THREADS"),
         "veclib_threads": os.environ.get("VECLIB_MAXIMUM_THREADS"),
         "openblas_threads": os.environ.get("OPENBLAS_NUM_THREADS"),
-        "featuretools_version": getattr(ft, "__version__", "unknown"),
+        "featuretools_worker_python": os.environ.get("FEATURETOOLS_PYTHON"),
     }
 
 
@@ -207,61 +207,80 @@ def _feature_engine_generate(X_train, X_test, y_train, *, seed: int, fit_limit: 
     }
 
 
-def _featuretools_frame(frame):
-    result = _replace_inf_with_nan(frame.copy()).reset_index(drop=True)
-    result.insert(0, "__row_id", np.arange(len(result), dtype=np.int64))
-    return result
-
-
 def _featuretools_generate(X_train, X_test):
-    train_ft = _featuretools_frame(X_train)
-    test_ft = _featuretools_frame(X_test)
+    worker_python = os.environ.get("FEATURETOOLS_PYTHON")
+    if not worker_python:
+        raise RuntimeError(
+            "FEATURETOOLS_PYTHON is not configured. "
+            "Run through run_three_way_risk_benchmark_mac.sh."
+        )
+    worker = Path(__file__).with_name("featuretools_worker.py")
+    if not worker.exists():
+        raise FileNotFoundError(worker)
+
     started = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="ace_featuretools_") as tmp:
+        tmp_path = Path(tmp)
+        train_path = tmp_path / "train.parquet"
+        test_path = tmp_path / "test.parquet"
+        train_out = tmp_path / "train_features.parquet"
+        test_out = tmp_path / "test_features.parquet"
+        metadata_path = tmp_path / "metadata.json"
 
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message="Could not infer format.*",
-            category=UserWarning,
-        )
-        train_es = ft.EntitySet(id="train_es")
-        train_es = train_es.add_dataframe(
-            dataframe_name="data",
-            dataframe=train_ft,
-            index="__row_id",
-        )
-        train_matrix, defs = ft.dfs(
-            entityset=train_es,
-            target_dataframe_name="data",
-            n_jobs=-1,
-        )
+        _replace_inf_with_nan(X_train).to_parquet(train_path, index=False)
+        _replace_inf_with_nan(X_test).to_parquet(test_path, index=False)
 
-        test_es = ft.EntitySet(id="test_es")
-        test_es = test_es.add_dataframe(
-            dataframe_name="data",
-            dataframe=test_ft,
-            index="__row_id",
+        command = [
+            worker_python,
+            str(worker),
+            "--train",
+            str(train_path),
+            "--test",
+            str(test_path),
+            "--train-out",
+            str(train_out),
+            "--test-out",
+            str(test_out),
+            "--metadata",
+            str(metadata_path),
+        ]
+        completed = subprocess.run(
+            command,
+            text=True,
+            capture_output=True,
+            check=False,
+            env=os.environ.copy(),
         )
-        test_matrix = ft.calculate_feature_matrix(
-            features=defs,
-            entityset=test_es,
-            n_jobs=-1,
-        )
+        if completed.returncode != 0:
+            details = "\n".join(
+                part for part in [completed.stdout.strip(), completed.stderr.strip()]
+                if part
+            )
+            raise RuntimeError(
+                f"Featuretools worker failed with exit code "
+                f"{completed.returncode}:\n{details}"
+            )
+
+        train_matrix = pd.read_parquet(train_out)
+        test_matrix = pd.read_parquet(test_out)
+        metadata = json.loads(metadata_path.read_text())
+
     seconds = time.perf_counter() - started
-    train_matrix = train_matrix.sort_index().reset_index(drop=True)
-    test_matrix = test_matrix.sort_index().reset_index(drop=True)
-    for frame in (train_matrix, test_matrix):
-        if "__row_id" in frame.columns:
-            frame.drop(columns=["__row_id"], inplace=True)
-    return train_matrix, test_matrix, {
-        "generator": "featuretools.dfs",
-        "generator_seconds": float(seconds),
-        "generator_fit_rows": int(len(X_train)),
-        "generated_features": int(max(0, train_matrix.shape[1] - X_train.shape[1])),
-        "featuretools_feature_definitions": int(len(defs)),
-        "generator_note": "Featuretools DFS defaults; n_jobs=-1 only for full CPU utilisation.",
-    }
-
+    metadata.update(
+        {
+            "generator": "featuretools.dfs",
+            "generator_seconds": float(seconds),
+            "generator_fit_rows": int(len(X_train)),
+            "generated_features": int(
+                max(0, train_matrix.shape[1] - X_train.shape[1])
+            ),
+            "generator_note": (
+                "Featuretools 1.31.0 runs in an isolated supported "
+                "Python 3.12 / pandas 2.2 worker; DFS defaults; n_jobs=-1."
+            ),
+        }
+    )
+    return train_matrix, test_matrix, metadata
 
 def _ace_varclus_generate(X_train, X_test, y_train):
     fe = AceFeatureEngineer()

@@ -57,3 +57,16 @@ Quick smoke test:
 
 Outputs are written incrementally to \`benchmarks/results/three_way_<timestamp>/\`:
 \`results.csv\`, \`results.json\`, \`aggregate.csv\`, \`selected_features.csv\`, \`system_info.json\`, and \`SUMMARY.md\`.
+
+
+## Featuretools compatibility isolation
+
+Featuretools 1.31.0 and Woodwork 0.31.0 were released with Python 3.12 support.
+The comparison runner therefore keeps the main benchmark on the project's current
+Python while running only Featuretools feature synthesis in an isolated
+`.venv-featuretools312` environment with Python 3.12 and pandas 2.2.3.
+
+The runner uses `uv` to install/manage Python 3.12 automatically; Homebrew is
+not required for this Python environment. Train/test frames are exchanged with
+the worker through temporary Parquet files. Feature definitions are fitted on
+train only and then applied to test.

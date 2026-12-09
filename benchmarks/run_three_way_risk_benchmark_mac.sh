@@ -53,6 +53,19 @@ python -m pip install --upgrade "setuptools<81"
 python -m pip install -e ".[comparison-benchmark]"
 maturin develop --release
 
+FT_VENV="$ROOT/.venv-featuretools312"
+UV_BIN="$VENV/bin/uv"
+if [ ! -x "$UV_BIN" ]; then
+  echo "ERROR: uv was not installed in the comparison environment." >&2
+  exit 1
+fi
+if [ ! -x "$FT_VENV/bin/python" ]; then
+  "$UV_BIN" python install 3.12
+  "$UV_BIN" venv --python 3.12 "$FT_VENV"
+fi
+"$UV_BIN" pip install --python "$FT_VENV/bin/python"   "setuptools<81"   "pandas==2.2.3"   "pyarrow>=18,<19"   "featuretools==1.31.0"   "woodwork==0.31.0"
+export FEATURETOOLS_PYTHON="$FT_VENV/bin/python"
+
 VARCLUS_DIR="${ACE_VARCLUS_DIR:-$ROOT/.bench_deps/ace-varclus}"
 if [ ! -f "$VARCLUS_DIR/pyproject.toml" ]; then
   mkdir -p "$ROOT/.bench_deps"

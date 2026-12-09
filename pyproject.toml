@@ -53,11 +53,10 @@ comparison-benchmark = [
   "truststore>=0.10.5,<1",
   "psutil>=7.2.2,<8",
   "feature-engine==1.9.4",
-  "featuretools==1.31.0",
   "xgboost==3.4.1",
   "setuptools<81",
-  "dask[dataframe]>=2026.1,<2027",
-  "distributed>=2026.1,<2027",
+  "pyarrow>=18,<25",
+  "uv>=0.9,<1",
 ]
 ace-varclus = []
 
