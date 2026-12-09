@@ -55,6 +55,7 @@ comparison-benchmark = [
   "feature-engine==1.9.4",
   "featuretools==1.31.0",
   "xgboost==3.4.1",
+  "setuptools<82",
   "dask[dataframe]>=2026.1,<2027",
   "distributed>=2026.1,<2027",
 ]

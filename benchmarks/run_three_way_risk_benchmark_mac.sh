@@ -24,6 +24,7 @@ fi
 
 source "$VENV/bin/activate"
 python -m pip install --upgrade pip "maturin>=1.16,<2"
+python -m pip install --upgrade "setuptools<82"
 python -m pip install -e ".[comparison-benchmark]"
 maturin develop --release
 
