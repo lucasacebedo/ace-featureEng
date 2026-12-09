@@ -694,6 +694,24 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 "max_wait_seconds/max_memory_mb, or call estimate_transform() first."
             )
 
+    @staticmethod
+    def _as_fast_category(values: pd.Series) -> pd.Categorical:
+        array = values.to_numpy(dtype=np.float64, copy=False)
+        codes, uniques = pd.factorize(
+            array,
+            sort=False,
+            use_na_sentinel=True,
+        )
+        categories = np.asarray(uniques)
+        if categories.size and np.all(np.isfinite(categories)):
+            rounded = np.rint(categories)
+            if np.all(np.abs(categories - rounded) <= 1e-12):
+                categories = rounded.astype(np.int64)
+        return pd.Categorical.from_codes(
+            codes.astype(np.intp, copy=False),
+            categories=categories,
+        )
+
     def transform(self, X: pd.DataFrame):
         transform_started = time.perf_counter()
         if not hasattr(self, "feature_specs_"):
@@ -743,8 +761,8 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                     # of forcing a lossy/invalid Int64 cast.
                     generated_frame[spec["name"]] = values.astype("category")
                 else:
-                    generated_frame[spec["name"]] = (
-                        values.astype("Int64").astype("category")
+                    generated_frame[spec["name"]] = self._as_fast_category(
+                        values
                     )
 
         result = (

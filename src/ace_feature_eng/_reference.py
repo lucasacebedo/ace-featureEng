@@ -257,15 +257,18 @@ def _matrix_only(frame: pd.DataFrame) -> np.ndarray:
                 na_value=np.nan,
             )
         else:
-            values = series.astype("string")
             column = matrix[:, j]
-            codes, uniques = pd.factorize(values, sort=False, use_na_sentinel=True)
+            codes, uniques = pd.factorize(
+                series,
+                sort=False,
+                use_na_sentinel=True,
+            )
             column[codes < 0] = np.nan
             present = codes >= 0
             if np.any(present):
-                # Hash each distinct category once rather than every row.
-                # The per-value FNV code is unchanged, so fit/transform parity
-                # and cross-process determinism are preserved.
+                # Factorize the native dtype and stringify only distinct values.
+                # Emitted stable FNV codes remain unchanged while avoiding a
+                # full-column StringDtype allocation.
                 unique_codes = np.fromiter(
                     (_stable_string_code(str(value)) for value in uniques),
                     dtype=np.float64,
@@ -297,10 +300,9 @@ def _encode_frame(
         elif pd.api.types.is_numeric_dtype(series):
             cols.append(pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan))
         else:
-            values = series.astype("string")
-            arr = np.empty(len(values), dtype=np.float64)
+            arr = np.empty(len(series), dtype=np.float64)
             codes, unique_values = pd.factorize(
-                values,
+                series,
                 sort=False,
                 use_na_sentinel=True,
             )

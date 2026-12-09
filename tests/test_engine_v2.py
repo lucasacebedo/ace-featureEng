@@ -150,3 +150,11 @@ def test_auto_effort_reduction_is_never_silent(monkeypatch):
     )
     with pytest.warns(RuntimeWarning, match="reduced discovery effort"):
         eng.fit(X, y)
+
+
+
+def test_fast_category_constructor_preserves_integer_categories_and_missing():
+    values = pd.Series([0.0, 1.0, np.nan, 1.0, 2.0])
+    result = AceFeatureEngineer._as_fast_category(values)
+    assert list(result.categories) == [0, 1, 2]
+    assert result.codes.tolist() == [0, 1, -1, 1, 2]

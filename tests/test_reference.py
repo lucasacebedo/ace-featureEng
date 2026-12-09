@@ -197,3 +197,34 @@ def test_identity_fallback_preserves_fractional_categories(monkeypatch):
     assert all(isinstance(out[col].dtype, pd.CategoricalDtype) for col in out.columns)
     observed = out["x0_identity"].astype(float).to_numpy()
     np.testing.assert_allclose(observed, X["x0"].to_numpy())
+
+
+
+def test_matrix_only_object_hash_matches_string_reference():
+    frame = pd.DataFrame(
+        {
+            "cat": pd.Series(["a", "b", None, "a"], dtype="object"),
+            "mixed": pd.Series([1, "1", None, 2], dtype="object"),
+        }
+    )
+    actual = _reference._matrix_only(frame)
+
+    expected = np.empty_like(actual)
+    for j, name in enumerate(frame.columns):
+        values = frame[name].astype("string")
+        codes, uniques = pd.factorize(
+            values,
+            sort=False,
+            use_na_sentinel=True,
+        )
+        expected[codes < 0, j] = np.nan
+        present = codes >= 0
+        if np.any(present):
+            hashed = np.fromiter(
+                (_reference._stable_string_code(str(value)) for value in uniques),
+                dtype=np.float64,
+                count=len(uniques),
+            )
+            expected[present, j] = hashed[codes[present]]
+
+    np.testing.assert_allclose(actual, expected, equal_nan=True)
