@@ -7,6 +7,8 @@ on:
       - ".github/workflows/beyondarena-robustness.yml"
       - "benchmarks/beyondarena_ace_model.py"
       - "benchmarks/run_beyondarena_smoke.py"
+      - "src/ace_feature_eng/**"
+      - "rust/src/**"
   workflow_dispatch:
 
 permissions:
@@ -14,8 +16,8 @@ permissions:
   issues: write
 
 concurrency:
-  group: beyondarena-robustness-${{ github.sha }}
-  cancel-in-progress: false
+  group: beyondarena-robustness-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   beyondarena-lite:
