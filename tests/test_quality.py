@@ -1,8 +1,10 @@
 import numpy as np
 
 from ace_feature_eng.quality import (
+    FeatureQuality,
     choose_quality_survivors,
     rank_binary_features,
+    select_complementary_features,
     stratified_sample_indices,
 )
 
@@ -114,3 +116,38 @@ def test_complementary_selection_penalizes_duplicate_signal():
     assert 0 in selected
     assert 2 in selected
     assert 1 not in selected
+
+
+def test_business_prior_enters_bounded_candidate_pool_without_forcing_selection():
+    rng = np.random.default_rng(20261212)
+    matrix = rng.normal(size=(500, 5))
+    quality = [
+        FeatureQuality(0, "a", 0.50, 0.0, 0.50, 3),
+        FeatureQuality(1, "b", 0.45, 0.0, 0.45, 3),
+        FeatureQuality(2, "c", 0.40, 0.0, 0.40, 3),
+        FeatureQuality(3, "d", 0.35, 0.0, 0.35, 3),
+        FeatureQuality(4, "business_ratio", 0.34, 0.0, 0.34, 3),
+    ]
+    specs = [
+        {"family": "shape", "inputs": [0], "priority": 5.0},
+        {"family": "shape", "inputs": [1], "priority": 5.0},
+        {"family": "shape", "inputs": [2], "priority": 5.0},
+        {"family": "shape", "inputs": [3], "priority": 5.0},
+        {
+            "family": "business_ratio",
+            "inputs": [0, 1],
+            "priority": 14.0,
+        },
+    ]
+    selected = select_complementary_features(
+        matrix,
+        quality,
+        specs,
+        max_keep=2,
+        candidate_pool_multiplier=1,
+        correlation_penalty=0.0,
+        input_overlap_penalty=0.0,
+        family_penalty=0.0,
+    )
+    assert len(selected) == 2
+    assert 4 in selected

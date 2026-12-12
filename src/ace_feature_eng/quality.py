@@ -231,6 +231,8 @@ def select_complementary_features(
     input_overlap_penalty: float = 0.10,
     family_penalty: float = 0.04,
     candidate_pool_multiplier: int = 4,
+    business_priority_weight: float = 0.003,
+    business_pool_share: float = 0.25,
 ) -> list[int]:
     """Greedy quality-first selection with lightweight redundancy control.
 
@@ -251,6 +253,32 @@ def select_complementary_features(
         max(max_keep, int(max_keep) * max(1, int(candidate_pool_multiplier))),
     )
     pool = ranked[:pool_size]
+
+    # Business-prior candidates get a bounded chance to compete even when their
+    # univariate Gini is modest. This never forces them into the final set; it
+    # only prevents a purely univariate pre-filter from hiding a defensible
+    # relationship before complementarity is evaluated.
+    business_slots = max(
+        1,
+        min(
+            max_keep,
+            int(np.ceil(pool_size * max(float(business_pool_share), 0.0))),
+        ),
+    )
+    business_ranked = sorted(
+        (
+            index
+            for index in by_index
+            if index < len(specs)
+            and str(specs[index].get("family", "")) == "business_ratio"
+        ),
+        key=lambda index: float(specs[index].get("priority", 0.0)),
+        reverse=True,
+    )
+    for feature in business_ranked[:business_slots]:
+        if feature not in pool:
+            pool.append(feature)
+
     if len(pool) <= max_keep:
         return pool
 
@@ -311,9 +339,20 @@ def select_complementary_features(
 
             family = families.get(feature, "")
             repeated_family = family_counts.get(family, 0) if family else 0
+            raw_priority = (
+                float(specs[feature].get("priority", 0.0))
+                if feature < len(specs)
+                else 0.0
+            )
+            business_bonus = (
+                max(0.0, raw_priority - 8.0) * business_priority_weight
+                if family == "business_ratio"
+                else 0.0
+            )
             score = (
                 float(quality_item.stable_gini)
                 + 0.15 * float(quality_item.mean_gini)
+                + business_bonus
                 - correlation_penalty * max_corr
                 - input_overlap_penalty * max_overlap
                 - family_penalty * min(repeated_family, 3)
