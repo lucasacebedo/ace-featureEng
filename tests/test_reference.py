@@ -73,23 +73,28 @@ def test_gpu_preference_never_requires_gpu():
     assert eng.backend_ in {"python", "rust"}
 
 
-def test_four_way_risk_composite_is_possible_when_support_allows():
-    from ace_feature_eng._reference import plan_feature_specs
-    names = ["Current Balance", "Address Confirmed Flag", "Days Since Last Payment", "Region Segment"]
+def test_default_grammar_does_not_invent_four_way_risk_composites():
+    names = [
+        "Current Balance",
+        "Address Confirmed Flag",
+        "Days Since Last Payment",
+        "Region Segment",
+    ]
     roles = ["balance", "flag", "recency", "segment"]
     uniques = [50000, 2, 365, 12]
     specs = plan_feature_specs(names, roles, uniques, rows=100_000)
-    assert any(s["family"] == "risk_composite" and len(s["inputs"]) == 4 for s in specs)
+    assert not any(s["family"] == "risk_composite" for s in specs)
 
 
-def test_generic_numeric_names_generate_bounded_features():
+def test_generic_numeric_names_do_not_generate_arbitrary_pairwise_features():
     names = [f"Attr{i}" for i in range(1, 65)]
     roles = ["numeric"] * len(names)
     uniques = [5000] * len(names)
     specs = plan_feature_specs(names, roles, uniques, rows=5910)
     families = {spec["family"] for spec in specs}
     assert specs
-    assert {"generic_delta", "generic_ratio", "generic_product"} <= families
+    assert not any(family.startswith("generic_") for family in families)
+    assert all(len(spec["inputs"]) == 1 for spec in specs)
     assert len(specs) <= AutoConfig.resolve(5910, 64).max_features
 
 
