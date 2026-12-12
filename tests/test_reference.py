@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from ace_feature_eng import AceFeatureEngineer
+from ace_feature_eng import AceFeatureEngineer, _reference
 from ace_feature_eng._reference import (
     AutoConfig,
     _cross_cardinality,

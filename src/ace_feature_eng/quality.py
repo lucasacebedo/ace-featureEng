@@ -356,7 +356,6 @@ def select_complementary_features(
         best_feature = None
         best_score = -np.inf
         for feature in remaining:
-            quality_item = by_index[feature]
             pos = pool_position[feature]
             selected_pos = [pool_position[item] for item in selected]
             max_corr = float(np.max(corr[pos, selected_pos])) if selected_pos else 0.0
@@ -375,9 +374,11 @@ def select_complementary_features(
 
             family = families.get(feature, "")
             repeated_family = family_counts.get(family, 0) if family else 0
+            near_duplicate_penalty = 0.35 if max_corr >= 0.95 else 0.0
             score = (
                 static_score(feature)
                 - correlation_penalty * max_corr
+                - near_duplicate_penalty
                 - input_overlap_penalty * max_overlap
                 - family_penalty * min(repeated_family, 3)
             )

@@ -101,6 +101,8 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
         return "payment"
     if any_(("credit limit", "current limit", " limit", "facility")):
         return "limit"
+    if any_(("balance transfer", "balance transfers")):
+        return "amount"
     if any_(("balance", "exposure", "outstanding")):
         return "balance"
     if any_((

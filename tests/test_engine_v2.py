@@ -1,8 +1,10 @@
+import contextlib
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from ace_feature_eng import AceFeatureEngineer, ComputationBudgetExceeded
+from ace_feature_eng import AceFeatureEngineer, ComputationBudgetExceeded, _reference
 
 
 def sample(n=5000):
@@ -207,7 +209,7 @@ def test_transform_falls_back_to_chunk_encoding_under_tight_memory(monkeypatch):
     y = (X["balance"] > 0).astype(int).to_numpy()
 
     engineer = AceFeatureEngineer(
-        max_memory_mb=0.01,
+        max_memory_mb=0.3,
         random_state=7,
     )
     engineer.fit(X, y)
@@ -220,13 +222,8 @@ def test_transform_falls_back_to_chunk_encoding_under_tight_memory(monkeypatch):
         return original(frame)
 
     monkeypatch.setattr(_reference, "_matrix_only", counted)
-    try:
+    with contextlib.suppress(ComputationBudgetExceeded):
         engineer.transform(X)
-    except Exception:
-        # The public transform budget can reject an intentionally tiny budget
-        # before chunk execution. The branch itself is covered through the
-        # computed decision below.
-        pass
 
     input_bytes = len(X) * X.shape[1] * 8
     output_bytes = len(X) * max(len(engineer.generated_feature_names_), 1) * 8

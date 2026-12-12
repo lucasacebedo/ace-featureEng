@@ -156,6 +156,9 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     ) {
         return SemanticRole::Limit;
     }
+    if has_any(&normalized, &["balance transfer", "balance transfers"]) {
+        return SemanticRole::Amount;
+    }
     if has_any(&normalized, &["balance", "exposure", "outstanding"]) {
         return SemanticRole::Balance;
     }

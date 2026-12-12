@@ -3,8 +3,8 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable
 
 
 @dataclass(frozen=True)
@@ -412,9 +412,14 @@ def plan_business_features(
                     continue
                 numerator_period = temporal_signature(names[numerator])
                 denominator_period = temporal_signature(names[denominator])
-                if numerator_period is not None or denominator_period is not None:
-                    if numerator_period != "m1" or denominator_period != "m1":
-                        continue
+                if (
+                    numerator_period is not None
+                    or denominator_period is not None
+                ) and (
+                    numerator_period != "m1"
+                    or denominator_period != "m1"
+                ):
+                    continue
                 confidence = (
                     matches[numerator].confidence
                     + matches[denominator].confidence
@@ -665,7 +670,7 @@ def plan_business_window_features(
     # Current-vs-history ratios are computed in one fused sum-ratio operation.
     # Repeating the current numerator N times gives N*current/sum(window),
     # which is exactly current/mean(window), without materialising the mean.
-    for group, concept, role, confidence in group_meta:
+    for group, concept, _role, confidence in group_meta:
         if concept == "current_balance":
             allowed_windows = {3, 6}
         elif concept == "arrears":
