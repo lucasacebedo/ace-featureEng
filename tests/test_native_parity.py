@@ -135,3 +135,48 @@ def test_native_identity_matches_reference():
     expected = _reference.transform_reference(matrix, specs)
     actual = np.asarray(native().transform_cpu(matrix, json.dumps(specs)))
     np.testing.assert_allclose(actual, expected, equal_nan=True)
+
+
+def test_native_business_window_operators_match_reference():
+    matrix = np.asarray(
+        [
+            [1.0, 2.0, 3.0, 10.0, 20.0, 30.0],
+            [0.0, np.nan, 2.0, 5.0, 0.0, 5.0],
+        ],
+        dtype=np.float64,
+    )
+    specs = [
+        {
+            "name": "mean",
+            "family": "business_window",
+            "operator": "mean",
+            "inputs": [0, 1, 2],
+            "depth": 1,
+            "estimated_cardinality": 10,
+            "output_kind": "numeric",
+            "priority": 1.0,
+        },
+        {
+            "name": "ratio",
+            "family": "business_window_ratio",
+            "operator": "sum_ratio",
+            "inputs": [0, 1, 2, 3, 4, 5],
+            "depth": 2,
+            "estimated_cardinality": 10,
+            "output_kind": "numeric",
+            "priority": 1.0,
+        },
+        {
+            "name": "ge2",
+            "family": "business_window",
+            "operator": "count_ge_two",
+            "inputs": [0, 1, 2],
+            "depth": 1,
+            "estimated_cardinality": 4,
+            "output_kind": "numeric",
+            "priority": 1.0,
+        },
+    ]
+    expected = _reference.transform_reference(matrix, specs)
+    actual = np.asarray(native().transform_cpu(matrix, json.dumps(specs)))
+    np.testing.assert_allclose(actual, expected, equal_nan=True)

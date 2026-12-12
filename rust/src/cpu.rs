@@ -63,6 +63,124 @@ where
         }
         Operator::Difference => value(spec.inputs[0]) - value(spec.inputs[1]),
         Operator::Product => value(spec.inputs[0]) * value(spec.inputs[1]),
+        Operator::Mean => {
+            let mut sum = 0.0;
+            let mut count = 0usize;
+            for &input in &spec.inputs {
+                let current = value(input);
+                if current.is_finite() {
+                    sum += current;
+                    count += 1;
+                }
+            }
+            if count > 0 { sum / count as f64 } else { f64::NAN }
+        }
+        Operator::Sum => {
+            let mut sum = 0.0;
+            let mut count = 0usize;
+            for &input in &spec.inputs {
+                let current = value(input);
+                if current.is_finite() {
+                    sum += current;
+                    count += 1;
+                }
+            }
+            if count > 0 { sum } else { f64::NAN }
+        }
+        Operator::Minimum => {
+            let mut result = f64::INFINITY;
+            let mut found = false;
+            for &input in &spec.inputs {
+                let current = value(input);
+                if current.is_finite() {
+                    result = result.min(current);
+                    found = true;
+                }
+            }
+            if found { result } else { f64::NAN }
+        }
+        Operator::Maximum => {
+            let mut result = f64::NEG_INFINITY;
+            let mut found = false;
+            for &input in &spec.inputs {
+                let current = value(input);
+                if current.is_finite() {
+                    result = result.max(current);
+                    found = true;
+                }
+            }
+            if found { result } else { f64::NAN }
+        }
+        Operator::NonzeroCount => {
+            let mut observed = 0usize;
+            let mut count = 0usize;
+            for &input in &spec.inputs {
+                let current = value(input);
+                if current.is_finite() {
+                    observed += 1;
+                    if current.abs() > EPS {
+                        count += 1;
+                    }
+                }
+            }
+            if observed > 0 { count as f64 } else { f64::NAN }
+        }
+        Operator::SumRatio => {
+            if spec.inputs.len() < 2 || spec.inputs.len() % 2 != 0 {
+                f64::NAN
+            } else {
+                let split = spec.inputs.len() / 2;
+                let mut num_sum = 0.0;
+                let mut den_sum = 0.0;
+                let mut num_count = 0usize;
+                let mut den_count = 0usize;
+                for &input in &spec.inputs[..split] {
+                    let current = value(input);
+                    if current.is_finite() {
+                        num_sum += current;
+                        num_count += 1;
+                    }
+                }
+                for &input in &spec.inputs[split..] {
+                    let current = value(input);
+                    if current.is_finite() {
+                        den_sum += current;
+                        den_count += 1;
+                    }
+                }
+                if num_count > 0 && den_count > 0 && den_sum.abs() > EPS {
+                    num_sum / den_sum
+                } else {
+                    f64::NAN
+                }
+            }
+        }
+        Operator::CountEqualOne
+        | Operator::CountGeOne
+        | Operator::CountGeTwo
+        | Operator::CountGeThree => {
+            let threshold = match spec.operator {
+                Operator::CountGeTwo => 2.0,
+                Operator::CountGeThree => 3.0,
+                _ => 1.0,
+            };
+            let mut observed = 0usize;
+            let mut count = 0usize;
+            for &input in &spec.inputs {
+                let current = value(input);
+                if current.is_finite() {
+                    observed += 1;
+                    let hit = match spec.operator {
+                        Operator::CountEqualOne => (current - 1.0).abs() <= EPS,
+                        _ => current >= threshold,
+                    };
+                    if hit {
+                        count += 1;
+                    }
+                }
+            }
+            if observed > 0 { count as f64 } else { f64::NAN }
+        }
         Operator::SignedLog1p => {
             let input = value(spec.inputs[0]);
             if input.is_finite() {

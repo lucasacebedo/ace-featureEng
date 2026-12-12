@@ -366,6 +366,65 @@ def transform_reference(matrix: np.ndarray, specs: list[dict[str, Any]]) -> np.n
             y = a - matrix[:, inputs[1]]
         elif op == "product":
             y = a * matrix[:, inputs[1]]
+        elif op in {"mean", "sum", "minimum", "maximum", "nonzero_count"}:
+            values = matrix[:, inputs]
+            finite = np.isfinite(values)
+            observed = finite.sum(axis=1)
+            safe = np.where(finite, values, 0.0)
+            if op == "mean":
+                y = np.divide(
+                    safe.sum(axis=1),
+                    observed,
+                    out=np.full(matrix.shape[0], np.nan),
+                    where=observed > 0,
+                )
+            elif op == "sum":
+                y = safe.sum(axis=1)
+                y[observed == 0] = np.nan
+            elif op == "minimum":
+                y = np.min(np.where(finite, values, np.inf), axis=1)
+                y[observed == 0] = np.nan
+            elif op == "maximum":
+                y = np.max(np.where(finite, values, -np.inf), axis=1)
+                y[observed == 0] = np.nan
+            else:
+                y = np.sum(finite & (np.abs(values) > eps), axis=1).astype(float)
+                y[observed == 0] = np.nan
+        elif op == "sum_ratio":
+            if len(inputs) < 2 or len(inputs) % 2:
+                y = np.full(matrix.shape[0], np.nan)
+            else:
+                split = len(inputs) // 2
+                num = matrix[:, inputs[:split]]
+                den = matrix[:, inputs[split:]]
+                num_finite = np.isfinite(num)
+                den_finite = np.isfinite(den)
+                num_count = num_finite.sum(axis=1)
+                den_count = den_finite.sum(axis=1)
+                num_sum = np.where(num_finite, num, 0.0).sum(axis=1)
+                den_sum = np.where(den_finite, den, 0.0).sum(axis=1)
+                valid = (num_count > 0) & (den_count > 0) & (np.abs(den_sum) > eps)
+                y = np.divide(
+                    num_sum,
+                    den_sum,
+                    out=np.full(matrix.shape[0], np.nan),
+                    where=valid,
+                )
+        elif op in {"count_equal_one", "count_ge_one", "count_ge_two", "count_ge_three"}:
+            values = matrix[:, inputs]
+            finite = np.isfinite(values)
+            observed = finite.sum(axis=1)
+            if op == "count_equal_one":
+                hits = finite & (np.abs(values - 1.0) <= eps)
+            else:
+                threshold = {
+                    "count_ge_one": 1.0,
+                    "count_ge_two": 2.0,
+                    "count_ge_three": 3.0,
+                }[op]
+                hits = finite & (values >= threshold)
+            y = hits.sum(axis=1).astype(float)
+            y[observed == 0] = np.nan
         elif op == "signed_log1p":
             y = np.sign(a) * np.log1p(np.abs(a))
         elif op == "positive_flag":
