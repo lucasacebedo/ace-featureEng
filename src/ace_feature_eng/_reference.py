@@ -122,16 +122,8 @@ def plan_feature_specs(
             specs.append(dict(name=f"{base}_bucket", family="recency", operator="recency_bucket", inputs=[i], depth=1, estimated_cardinality=cfg.recency_bins, output_kind="category_code", priority=7.0))
         if role == "status":
             specs.append(dict(name=f"{base}_severity", family="delinquency", operator="severity_bucket", inputs=[i], depth=1, estimated_cardinality=cfg.status_bins, output_kind="category_code", priority=8.0))
-        if role in amount_like | {"count", "status", "numeric"}:
-            priority = 3.0 if role != "numeric" else 2.8
-            specs.append(dict(name=f"{base}_positive", family="flags", operator="positive_flag", inputs=[i], depth=1, estimated_cardinality=2, output_kind="flag", priority=priority))
-
-    def ratio_allowed(a: str, b: str) -> bool:
-        return (a, b) in {
-            ("balance", "limit"), ("balance", "balance"), ("payment", "balance"),
-            ("payment", "payment_due"), ("arrears", "balance"), ("amount", "balance"),
-            ("amount", "amount"), ("count", "count"), ("rate", "rate"),
-        }
+        if role in amount_like | {"count", "status"}:
+            specs.append(dict(name=f"{base}_positive", family="flags", operator="positive_flag", inputs=[i], depth=1, estimated_cardinality=2, output_kind="flag", priority=3.0))
 
     def pair_priority(a: str, b: str) -> float:
         priorities = {
@@ -151,54 +143,42 @@ def plan_feature_specs(
         for j in range(i + 1, len(names)):
             a, b = roles[i], roles[j]
             priority = pair_priority(a, b)
-            if ratio_allowed(a, b) or ratio_allowed(b, a):
-                num, den = (i, j) if ratio_allowed(a, b) else (j, i)
-                specs.extend([
-                    dict(name=f"{_clean(names[num])}_over_{_clean(names[den])}", family="ratios", operator="safe_ratio", inputs=[num, den], depth=2, estimated_cardinality=min(uniques[num], uniques[den]), output_kind="numeric", priority=priority + 1),
-                    dict(name=f"{_clean(names[num])}_minus_{_clean(names[den])}", family="deltas", operator="difference", inputs=[num, den], depth=2, estimated_cardinality=uniques[num] + uniques[den], output_kind="numeric", priority=priority),
-                ])
-            if all(role in cat_like | {"recency", "tenure"} for role in (a, b)):
-                ok, est, pressure = _cross_cardinality([a, b], [uniques[i], uniques[j]], cfg)
+            if priority >= 7.5 and all(
+                role in cat_like | {"recency", "tenure"} for role in (a, b)
+            ):
+                ok, est, pressure = _cross_cardinality(
+                    [a, b], [uniques[i], uniques[j]], cfg
+                )
                 if ok:
-                    specs.append(dict(name=f"{_clean(names[i])}_x_{_clean(names[j])}", family="controlled_cross", operator="cross_hash", inputs=[i, j], depth=2, estimated_cardinality=est, output_kind="category_code", priority=priority - pressure))
-            if (a == "flag" and b in amount_like) or (b == "flag" and a in amount_like):
-                specs.append(dict(name=f"{_clean(names[i])}_times_{_clean(names[j])}", family="amount_flag", operator="product", inputs=[i, j], depth=2, estimated_cardinality=min(max(rows, 1), uniques[i] * uniques[j]), output_kind="numeric", priority=7.5))
-            if a == "numeric" and b == "numeric":
-                token = i * 1315423911 + j * 2654435761
-                spread = (token & 1023) / 1023.0
-                priority = 3.0 + 0.15 * spread
-                choice = token % 3
-                if choice == 0:
-                    specs.append(dict(name=f"{_clean(names[i])}_minus_{_clean(names[j])}", family="generic_delta", operator="difference", inputs=[i, j], depth=2, estimated_cardinality=min(max(rows, 1), uniques[i] + uniques[j]), output_kind="numeric", priority=priority))
-                elif choice == 1:
-                    specs.append(dict(name=f"{_clean(names[i])}_over_{_clean(names[j])}", family="generic_ratio", operator="safe_ratio", inputs=[i, j], depth=2, estimated_cardinality=min(uniques[i], uniques[j]), output_kind="numeric", priority=priority))
-                else:
-                    specs.append(dict(name=f"{_clean(names[i])}_times_{_clean(names[j])}", family="generic_product", operator="product", inputs=[i, j], depth=2, estimated_cardinality=min(max(rows, 1), uniques[i] * uniques[j]), output_kind="numeric", priority=priority))
-
-    amounts = [i for i, role in enumerate(roles) if role in amount_like]
-    flags = [i for i, role in enumerate(roles) if role == "flag"]
-    recencies = [i for i, role in enumerate(roles) if role in {"recency", "tenure"}]
-    segments = [i for i, role in enumerate(roles) if role == "segment"]
-    for amount in amounts[: min(8, cfg.beam_width)]:
-        for flag in flags[:4]:
-            for recency in recencies[:4]:
-                for segment in segments[:4]:
-                    ok, est, pressure = _cross_cardinality(
-                        ["category", "flag", "category", "segment"],
-                        [4, min(2, uniques[flag]), 4, min(8, uniques[segment])],
-                        cfg,
-                    )
-                    if ok:
-                        specs.append(dict(
-                            name=f"{_clean(names[amount])}_x_{_clean(names[flag])}_x_{_clean(names[recency])}_x_{_clean(names[segment])}",
-                            family="risk_composite",
+                    specs.append(
+                        dict(
+                            name=f"{_clean(names[i])}_x_{_clean(names[j])}",
+                            family="controlled_cross",
                             operator="cross_hash",
-                            inputs=[amount, flag, recency, segment],
-                            depth=4,
+                            inputs=[i, j],
+                            depth=2,
                             estimated_cardinality=est,
                             output_kind="category_code",
-                            priority=9.0 - pressure,
-                        ))
+                            priority=priority - pressure,
+                        )
+                    )
+            if (a == "flag" and b in amount_like) or (
+                b == "flag" and a in amount_like
+            ):
+                specs.append(
+                    dict(
+                        name=f"{_clean(names[i])}_times_{_clean(names[j])}",
+                        family="amount_flag",
+                        operator="product",
+                        inputs=[i, j],
+                        depth=2,
+                        estimated_cardinality=min(
+                            max(rows, 1), uniques[i] * uniques[j]
+                        ),
+                        output_kind="numeric",
+                        priority=7.5,
+                    )
+                )
 
     specs.sort(key=lambda spec: spec["priority"], reverse=True)
     return specs[: cfg.max_features]

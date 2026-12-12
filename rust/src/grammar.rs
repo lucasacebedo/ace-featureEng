@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use crate::cardinality::{estimate_cross, estimated_compute_cost};
+use crate::cardinality::estimate_cross;
 use crate::types::{AutoConfig, FeatureSpec, Operator, OutputKind, SemanticRole};
 
 fn clean(name: &str) -> String {
@@ -36,22 +36,6 @@ fn pair_priority(left: SemanticRole, right: SemanticRole) -> f64 {
         (Flag, Amount) | (Amount, Flag) => 7.5,
         _ => 1.0,
     }
-}
-
-fn ratio_allowed(left: SemanticRole, right: SemanticRole) -> bool {
-    use SemanticRole::*;
-    matches!(
-        (left, right),
-        (Balance, Limit)
-            | (Balance, Balance)
-            | (Payment, Balance)
-            | (Payment, PaymentDue)
-            | (Arrears, Balance)
-            | (Amount, Balance)
-            | (Amount, Amount)
-            | (Count, Count)
-            | (Rate, Rate)
-    )
 }
 
 pub fn plan(
@@ -132,10 +116,7 @@ pub fn plan(
             });
         }
         if role.is_amount_like()
-            || matches!(
-                role,
-                SemanticRole::Count | SemanticRole::Status | SemanticRole::Numeric
-            )
+            || matches!(role, SemanticRole::Count | SemanticRole::Status)
         {
             candidates.push(FeatureSpec {
                 name: format!("{}_positive", clean(&names[index])),
@@ -160,48 +141,13 @@ pub fn plan(
             let right = roles[right_index];
             let base_priority = pair_priority(left, right);
 
-            if ratio_allowed(left, right) || ratio_allowed(right, left) {
-                let (numerator, denominator) = if ratio_allowed(left, right) {
-                    (left_index, right_index)
-                } else {
-                    (right_index, left_index)
-                };
-                candidates.push(FeatureSpec {
-                    name: format!(
-                        "{}_over_{}",
-                        clean(&names[numerator]),
-                        clean(&names[denominator])
-                    ),
-                    family: "ratios".to_string(),
-                    operator: Operator::SafeRatio,
-                    inputs: vec![numerator, denominator],
-                    depth: 2,
-                    estimated_cardinality: unique_counts[numerator].min(unique_counts[denominator]),
-                    output_kind: OutputKind::Numeric,
-                    priority: base_priority + 1.0,
-                });
-                candidates.push(FeatureSpec {
-                    name: format!(
-                        "{}_minus_{}",
-                        clean(&names[numerator]),
-                        clean(&names[denominator])
-                    ),
-                    family: "deltas".to_string(),
-                    operator: Operator::Difference,
-                    inputs: vec![numerator, denominator],
-                    depth: 2,
-                    estimated_cardinality: unique_counts[numerator]
-                        .saturating_add(unique_counts[denominator]),
-                    output_kind: OutputKind::Numeric,
-                    priority: base_priority,
-                });
-            }
-
             let cross_roles = [left, right];
-            if cross_roles.iter().all(|role| {
-                role.is_categorical_like()
-                    || matches!(role, SemanticRole::Recency | SemanticRole::Tenure)
-            }) {
+            if base_priority >= 7.5
+                && cross_roles.iter().all(|role| {
+                    role.is_categorical_like()
+                        || matches!(role, SemanticRole::Recency | SemanticRole::Tenure)
+                })
+            {
                 let decision = estimate_cross(
                     &cross_roles,
                     &[unique_counts[left_index], unique_counts[right_index]],
@@ -225,59 +171,6 @@ pub fn plan(
                 }
             }
 
-            if left == SemanticRole::Numeric && right == SemanticRole::Numeric {
-                let token = (left_index as u64).wrapping_mul(1_315_423_911)
-                    + (right_index as u64).wrapping_mul(2_654_435_761);
-                let spread = (token & 1023) as f64 / 1023.0;
-                let priority = 3.0 + 0.15 * spread;
-                let (name, family, operator, estimated_cardinality) = match token % 3 {
-                    0 => (
-                        format!(
-                            "{}_minus_{}",
-                            clean(&names[left_index]),
-                            clean(&names[right_index])
-                        ),
-                        "generic_delta".to_string(),
-                        Operator::Difference,
-                        unique_counts[left_index]
-                            .saturating_add(unique_counts[right_index])
-                            .min(cfg.rows.max(1)),
-                    ),
-                    1 => (
-                        format!(
-                            "{}_over_{}",
-                            clean(&names[left_index]),
-                            clean(&names[right_index])
-                        ),
-                        "generic_ratio".to_string(),
-                        Operator::SafeRatio,
-                        unique_counts[left_index].min(unique_counts[right_index]),
-                    ),
-                    _ => (
-                        format!(
-                            "{}_times_{}",
-                            clean(&names[left_index]),
-                            clean(&names[right_index])
-                        ),
-                        "generic_product".to_string(),
-                        Operator::Product,
-                        unique_counts[left_index]
-                            .saturating_mul(unique_counts[right_index])
-                            .min(cfg.rows.max(1)),
-                    ),
-                };
-                candidates.push(FeatureSpec {
-                    name,
-                    family,
-                    operator,
-                    inputs: vec![left_index, right_index],
-                    depth: 2,
-                    estimated_cardinality,
-                    output_kind: OutputKind::Numeric,
-                    priority,
-                });
-            }
-
             let amount_flag_pair = (left == SemanticRole::Flag && right.is_amount_like())
                 || (right == SemanticRole::Flag && left.is_amount_like());
             if amount_flag_pair {
@@ -297,79 +190,6 @@ pub fn plan(
                     output_kind: OutputKind::Numeric,
                     priority: 7.5,
                 });
-            }
-        }
-    }
-
-    let amounts: Vec<_> = roles
-        .iter()
-        .enumerate()
-        .filter(|(_, role)| role.is_amount_like())
-        .map(|(index, _)| index)
-        .collect();
-    let flags: Vec<_> = roles
-        .iter()
-        .enumerate()
-        .filter(|(_, role)| **role == SemanticRole::Flag)
-        .map(|(index, _)| index)
-        .collect();
-    let recencies: Vec<_> = roles
-        .iter()
-        .enumerate()
-        .filter(|(_, role)| matches!(**role, SemanticRole::Recency | SemanticRole::Tenure))
-        .map(|(index, _)| index)
-        .collect();
-    let segments: Vec<_> = roles
-        .iter()
-        .enumerate()
-        .filter(|(_, role)| **role == SemanticRole::Segment)
-        .map(|(index, _)| index)
-        .collect();
-
-    'outer: for &amount in amounts.iter().take(cfg.beam_width.min(8)) {
-        for &flag in flags.iter().take(4) {
-            for &recency in recencies.iter().take(4) {
-                for &segment in segments.iter().take(4) {
-                    let cross_roles = [
-                        SemanticRole::Category,
-                        roles[flag],
-                        roles[recency],
-                        roles[segment],
-                    ];
-                    let decision = estimate_cross(
-                        &cross_roles,
-                        &[
-                            4,
-                            unique_counts[flag].min(2),
-                            4,
-                            unique_counts[segment].min(8),
-                        ],
-                        cfg,
-                    );
-                    if decision.accepted {
-                        candidates.push(FeatureSpec {
-                            name: format!(
-                                "{}_x_{}_x_{}_x_{}",
-                                clean(&names[amount]),
-                                clean(&names[flag]),
-                                clean(&names[recency]),
-                                clean(&names[segment])
-                            ),
-                            family: "risk_composite".to_string(),
-                            operator: Operator::CrossHash,
-                            inputs: vec![amount, flag, recency, segment],
-                            depth: 4,
-                            estimated_cardinality: decision.estimated,
-                            output_kind: OutputKind::CategoryCode,
-                            priority: 9.0
-                                - decision.pressure
-                                - 0.05 * estimated_compute_cost(cfg.rows, 4, decision.estimated),
-                        });
-                    }
-                    if candidates.len() >= cfg.max_features.saturating_mul(4) {
-                        break 'outer;
-                    }
-                }
             }
         }
     }
