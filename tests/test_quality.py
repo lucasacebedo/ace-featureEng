@@ -123,10 +123,10 @@ def test_business_prior_enters_bounded_candidate_pool_without_forcing_selection(
     matrix = rng.normal(size=(500, 5))
     quality = [
         FeatureQuality(0, "a", 0.50, 0.0, 0.50, 3),
-        FeatureQuality(1, "b", 0.45, 0.0, 0.45, 3),
-        FeatureQuality(2, "c", 0.40, 0.0, 0.40, 3),
-        FeatureQuality(3, "d", 0.35, 0.0, 0.35, 3),
-        FeatureQuality(4, "business_ratio", 0.34, 0.0, 0.34, 3),
+        FeatureQuality(1, "b", 0.40, 0.0, 0.40, 3),
+        FeatureQuality(2, "c", 0.32, 0.0, 0.32, 3),
+        FeatureQuality(3, "d", 0.30, 0.0, 0.30, 3),
+        FeatureQuality(4, "business_ratio", 0.39, 0.0, 0.39, 3),
     ]
     specs = [
         {"family": "shape", "inputs": [0], "priority": 5.0},
