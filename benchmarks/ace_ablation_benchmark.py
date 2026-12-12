@@ -54,6 +54,12 @@ def _fit_ace_features(
     fe_train = fe.transform(X_train)
     fe_test = fe.transform(X_test)
     seconds = time.perf_counter() - started
+    business = dict(getattr(fe, "business_semantics_", {}) or {})
+    family_counts: dict[str, int] = {}
+    for spec in getattr(fe, "feature_specs_", []):
+        family = str(spec.get("family", "unknown"))
+        family_counts[family] = family_counts.get(family, 0) + 1
+
     return fe, fe_train, fe_test, {
         "ace_feature_eng_seconds": float(seconds),
         "generated_features": int(len(getattr(fe, "generated_feature_names_", []))),
@@ -61,6 +67,17 @@ def _fit_ace_features(
         "ace_effort_requested": effort,
         "ace_backend": getattr(fe, "backend_", None),
         "ace_backend_reason": getattr(fe, "backend_reason_", None),
+        "business_semantic_coverage": business.get("coverage"),
+        "business_recognized_columns": business.get("recognized_columns"),
+        "business_planned_features": business.get("planned_business_features"),
+        "business_planned_relations": json.dumps(
+            business.get("planned_business_relations", []),
+            default=str,
+        ),
+        "selected_feature_family_counts": json.dumps(
+            family_counts,
+            sort_keys=True,
+        ),
     }
 
 
@@ -548,6 +565,8 @@ def markdown_summary(
         "raw_features",
         "generated_features",
         "features_after_ace_fe",
+        "business_semantic_coverage",
+        "business_planned_features",
         "model_input_features",
         "test_gini",
         "test_ks",
