@@ -108,7 +108,18 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     }
     if has_any(
         &normalized,
-        &["number of", "number ", "count", "times ", "frequency", "# "],
+        &[
+            "number of",
+            "number ",
+            "num ",
+            "num days",
+            "nbr ",
+            "no promises",
+            "count",
+            "times ",
+            "frequency",
+            "# ",
+        ],
     ) {
         return SemanticRole::Count;
     }
@@ -127,7 +138,18 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     if has_any(
         &normalized,
         &[
-            "amount", "turnover", "income", "debit", "credit", "advance", "value of",
+            "amount",
+            "turnover",
+            "income",
+            "debit",
+            "credit",
+            "advance",
+            "value of",
+            "value ",
+            "purchase",
+            "transfer",
+            "cheque",
+            "asset",
         ],
     ) {
         return SemanticRole::Amount;

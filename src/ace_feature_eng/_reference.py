@@ -69,7 +69,18 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
         return "payment_due"
     if any_(("arrears", "past due", "overdue")):
         return "arrears"
-    if any_(("number of", "number ", "count", "times ", "frequency", "# ")):
+    if any_((
+        "number of",
+        "number ",
+        "num ",
+        "num days",
+        "nbr ",
+        "no promises",
+        "count",
+        "times ",
+        "frequency",
+        "# ",
+    )):
         return "count"
     if any_(("payment", "repayment", "paid")):
         return "payment"
@@ -77,7 +88,20 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
         return "limit"
     if any_(("balance", "exposure", "outstanding")):
         return "balance"
-    if any_(("amount", "turnover", "income", "debit", "credit", "advance", "value of")):
+    if any_((
+        "amount",
+        "turnover",
+        "income",
+        "debit",
+        "credit",
+        "advance",
+        "value of",
+        "value ",
+        "purchase",
+        "transfer",
+        "cheque",
+        "asset",
+    )):
         return "amount"
     if any_(("status", "delinquency", "missed payment", "worst")):
         return "status"
