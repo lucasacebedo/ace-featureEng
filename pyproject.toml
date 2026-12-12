@@ -57,6 +57,12 @@ comparison-benchmark = [
   "setuptools<81",
   "uv>=0.9,<1",
 ]
+predictive-benchmark = [
+  "openml>=0.15,<1",
+  "truststore>=0.10.5,<1",
+  "psutil>=7.2.2,<8",
+  "xgboost==3.4.1",
+]
 ace-varclus = []
 
 [project.urls]
