@@ -1064,6 +1064,9 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 group.as_dict() for group in self.temporal_groups_
             ],
             "generated": len(self.generated_feature_names_),
+            "business_semantics": dict(
+                getattr(self, "business_semantics_", {}) or {}
+            ),
             "fallback_plan_used": bool(getattr(self, "fallback_plan_used_", False)),
             "config": self.auto_config_.__dict__,
             "quality": self.feature_quality_[:20],

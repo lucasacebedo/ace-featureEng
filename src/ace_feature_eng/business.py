@@ -260,6 +260,16 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         return BusinessConcept("count", 0.70, "semantic count role")
     if role == "status":
         return BusinessConcept("status", 0.80, "semantic status role")
+    if _has(
+        n,
+        "months since account opened",
+        "months since opened",
+        "account age months",
+        "months on book",
+        "meses desde apertura",
+    ):
+        return BusinessConcept("account_tenure", 1.0, "account-tenure phrase")
+
     if role == "recency":
         return BusinessConcept("recency", 0.80, "semantic recency role")
     if role == "tenure":
@@ -443,6 +453,39 @@ def plan_business_features(
                     ),
                 }
             )
+
+    delinquency = by_concept.get("delinquency_status", ())
+    account_tenure = by_concept.get("account_tenure", ())
+    if delinquency and account_tenure:
+        for status_index in delinquency[:2]:
+            for tenure_index in account_tenure[:2]:
+                name = (
+                    f"{_clean(names[status_index])}_x_"
+                    f"{_clean(names[tenure_index])}_first_payment_default"
+                )
+                if name in seen:
+                    continue
+                seen.add(name)
+                specs.append(
+                    {
+                        "name": name,
+                        "family": "business_event",
+                        "operator": "first_payment_default",
+                        "inputs": [status_index, tenure_index],
+                        "depth": 2,
+                        "estimated_cardinality": 2,
+                        "output_kind": "flag",
+                        "priority": 13.2,
+                        "business_relation": "first_payment_default",
+                        "business_confidence": float(
+                            (
+                                matches[status_index].confidence
+                                + matches[tenure_index].confidence
+                            )
+                            / 2.0
+                        ),
+                    }
+                )
 
     specs.sort(key=lambda item: float(item["priority"]), reverse=True)
     return specs[: int(cap)]

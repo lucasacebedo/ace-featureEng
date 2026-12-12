@@ -170,3 +170,13 @@ def test_business_window_planner_skips_anonymous_numeric_monthly_series():
     )
     assert specs == []
     assert covered == set()
+
+
+def test_first_payment_default_is_planned_only_with_required_business_inputs():
+    names = ["Current Delinquency Status", "Months Since Account Opened", "Noise"]
+    roles = ["status", "tenure", "numeric"]
+    specs = plan_business_features(names, roles, [10, 120, 1000], rows=5000)
+    events = [spec for spec in specs if spec["family"] == "business_event"]
+    assert len(events) == 1
+    assert events[0]["operator"] == "first_payment_default"
+    assert events[0]["business_relation"] == "first_payment_default"

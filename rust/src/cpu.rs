@@ -181,6 +181,19 @@ where
             }
             if observed > 0 { count as f64 } else { f64::NAN }
         }
+        Operator::FirstPaymentDefault => {
+            if spec.inputs.len() < 2 {
+                f64::NAN
+            } else {
+                let delinquency = value(spec.inputs[0]);
+                let tenure_months = value(spec.inputs[1]);
+                if delinquency.is_finite() && tenure_months.is_finite() {
+                    f64::from(delinquency > 0.0 && (tenure_months - 1.0).abs() <= EPS)
+                } else {
+                    f64::NAN
+                }
+            }
+        }
         Operator::SignedLog1p => {
             let input = value(spec.inputs[0]);
             if input.is_finite() {

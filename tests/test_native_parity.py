@@ -180,3 +180,30 @@ def test_native_business_window_operators_match_reference():
     expected = _reference.transform_reference(matrix, specs)
     actual = np.asarray(native().transform_cpu(matrix, json.dumps(specs)))
     np.testing.assert_allclose(actual, expected, equal_nan=True)
+
+
+def test_native_first_payment_default_matches_reference():
+    matrix = np.asarray(
+        [
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [2.0, 2.0],
+            [np.nan, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    specs = [
+        {
+            "name": "fpd",
+            "family": "business_event",
+            "operator": "first_payment_default",
+            "inputs": [0, 1],
+            "depth": 2,
+            "estimated_cardinality": 2,
+            "output_kind": "flag",
+            "priority": 13.2,
+        }
+    ]
+    expected = _reference.transform_reference(matrix, specs)
+    actual = np.asarray(native().transform_cpu(matrix, json.dumps(specs)))
+    np.testing.assert_allclose(actual, expected, equal_nan=True)

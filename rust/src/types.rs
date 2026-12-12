@@ -118,6 +118,7 @@ pub enum Operator {
     CountGeOne,
     CountGeTwo,
     CountGeThree,
+    FirstPaymentDefault,
     SignedLog1p,
     PositiveFlag,
     MissingFlag,

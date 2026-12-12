@@ -458,6 +458,18 @@ def transform_reference(matrix: np.ndarray, specs: list[dict[str, Any]]) -> np.n
                 hits = finite & (values >= threshold)
             y = hits.sum(axis=1).astype(float)
             y[observed == 0] = np.nan
+        elif op == "first_payment_default":
+            if len(inputs) < 2:
+                y = np.full(matrix.shape[0], np.nan)
+            else:
+                delinquency = matrix[:, inputs[0]]
+                tenure_months = matrix[:, inputs[1]]
+                valid = np.isfinite(delinquency) & np.isfinite(tenure_months)
+                y = np.full(matrix.shape[0], np.nan)
+                y[valid] = (
+                    (delinquency[valid] > 0)
+                    & (np.abs(tenure_months[valid] - 1.0) <= eps)
+                ).astype(np.float64)
         elif op == "signed_log1p":
             y = np.sign(a) * np.log1p(np.abs(a))
         elif op == "positive_flag":
