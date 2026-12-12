@@ -36,7 +36,10 @@ def test_temporal_features_are_in_the_plan_and_transform():
         backend="python", effort="balanced", max_wait_seconds=0.0001, keep_original=False
     )
     eng.fit(X, y)
-    assert any(name == "balance_mean" for name in eng.generated_feature_names_)
+    assert any(
+        name in {"balance_l3m_average", "balance_l6m_average"}
+        for name in eng.generated_feature_names_
+    )
     out = eng.transform(X.head(20))
     assert len(out) == 20
     assert list(out.columns) == eng.generated_feature_names_

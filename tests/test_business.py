@@ -75,7 +75,9 @@ def test_temporal_affinity_prevents_cross_lag_explosion():
     specs = plan_business_features(names, roles, [100] * 4, rows=1000)
     names_out = {spec["name"] for spec in specs}
     assert "balance_m1_over_limit_m1" in names_out
-    assert "balance_m2_over_limit_m2" in names_out
+    # Direct month-level ratios are limited to the current period. Multi-month
+    # behavior is represented by the fused L3M/L6M/L12M window planner.
+    assert "balance_m2_over_limit_m2" not in names_out
     assert "balance_m1_over_limit_m2" not in names_out
     assert "balance_m2_over_limit_m1" not in names_out
 
