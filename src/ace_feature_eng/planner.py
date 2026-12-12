@@ -9,6 +9,7 @@ PlannerMode = Literal["deterministic", "hybrid"]
 ALLOWED_FAMILIES = frozenset(
     {
         "amount_flag",
+        "business_ratio",
         "controlled_cross",
         "deltas",
         "delinquency",
