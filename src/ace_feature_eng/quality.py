@@ -345,10 +345,34 @@ def select_complementary_features(
         if index < len(specs)
     }
 
-    selected: list[int] = [pool[0]]
-    remaining = set(pool[1:])
+    first_feature = pool[0]
+    first_pos = pool_position[first_feature]
+    first_inputs = inputs.get(first_feature, frozenset())
+    first_family = families.get(first_feature, "")
+    first_score = static_score(first_feature)
+
+    # If two transformations of the same source are practically identical,
+    # use the canonical earlier-planned representation unless the later one
+    # has a material predictive advantage. This prevents sampling noise from
+    # deciding which duplicate consumes the first selection slot.
+    for candidate in pool[1:]:
+        candidate_pos = pool_position[candidate]
+        if (
+            candidate < first_feature
+            and families.get(candidate, "") == first_family
+            and inputs.get(candidate, frozenset()) == first_inputs
+            and float(corr[first_pos, candidate_pos]) >= 0.95
+            and static_score(candidate) >= first_score - 0.02
+        ):
+            first_feature = candidate
+            first_pos = candidate_pos
+            first_score = static_score(candidate)
+
+    selected: list[int] = [first_feature]
+    remaining = set(pool)
+    remaining.remove(first_feature)
     family_counts: dict[str, int] = {}
-    first_family = families.get(pool[0], "")
+    first_family = families.get(first_feature, "")
     if first_family:
         family_counts[first_family] = 1
 
