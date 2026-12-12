@@ -151,3 +151,47 @@ def test_business_prior_enters_bounded_candidate_pool_without_forcing_selection(
     )
     assert len(selected) == 2
     assert 4 in selected
+
+
+def test_value_density_penalizes_high_cardinality_cross_on_near_tie():
+    rng = np.random.default_rng(20261213)
+    matrix = rng.normal(size=(400, 3))
+    quality = [
+        FeatureQuality(0, "business", 0.40, 0.0, 0.40, 3),
+        FeatureQuality(1, "cross", 0.405, 0.0, 0.405, 3),
+        FeatureQuality(2, "plain", 0.30, 0.0, 0.30, 3),
+    ]
+    specs = [
+        {
+            "family": "business_ratio",
+            "inputs": [0, 1],
+            "priority": 13.0,
+            "output_kind": "numeric",
+            "estimated_cardinality": 400,
+        },
+        {
+            "family": "controlled_cross",
+            "inputs": [0, 1],
+            "priority": 8.0,
+            "output_kind": "category_code",
+            "estimated_cardinality": 4096,
+        },
+        {
+            "family": "shape",
+            "inputs": [2],
+            "priority": 5.0,
+            "output_kind": "numeric",
+            "estimated_cardinality": 400,
+        },
+    ]
+    selected = select_complementary_features(
+        matrix,
+        quality,
+        specs,
+        max_keep=1,
+        candidate_pool_multiplier=2,
+        correlation_penalty=0.0,
+        input_overlap_penalty=0.0,
+        family_penalty=0.0,
+    )
+    assert selected == [0]

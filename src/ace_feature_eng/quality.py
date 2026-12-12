@@ -233,21 +233,57 @@ def select_complementary_features(
     candidate_pool_multiplier: int = 4,
     business_priority_weight: float = 0.003,
     business_pool_share: float = 0.25,
+    cardinality_penalty: float = 0.0015,
+    compute_input_penalty: float = 0.0004,
 ) -> list[int]:
     """Greedy quality-first selection with lightweight redundancy control.
 
-    Stable OOF Gini remains the dominant score. Redundancy is penalized using
-    absolute Pearson correlation on finite standardized discovery values,
-    overlap in source inputs, and repeated transformation families. The search
-    is limited to the strongest univariate candidates so quality remains the
-    primary objective and runtime stays bounded.
+    Stable OOF Gini remains the dominant score. The selector optimizes a bounded
+    value-density score: predictive signal plus a small business-relevance prior
+    minus redundancy, downstream categorical width and input-compute cost.
+    This keeps expensive/high-cardinality candidates only when they demonstrate
+    enough incremental signal to justify their footprint.
     """
     if max_keep <= 0 or not quality:
         return []
 
     X = np.asarray(matrix, dtype=np.float64)
     by_index = {item.index: item for item in quality}
-    ranked = [item.index for item in quality]
+
+    def static_adjustment(index: int) -> float:
+        if index >= len(specs):
+            return 0.0
+        spec = specs[index]
+        family = str(spec.get("family", ""))
+        raw_priority = float(spec.get("priority", 0.0))
+        business_bonus = (
+            max(0.0, raw_priority - 8.0) * business_priority_weight
+            if family.startswith("business_")
+            else 0.0
+        )
+        output_kind = str(spec.get("output_kind", "numeric"))
+        estimated_cardinality = max(
+            1,
+            int(spec.get("estimated_cardinality", 1) or 1),
+        )
+        width_cost = (
+            cardinality_penalty * float(np.log2(1.0 + estimated_cardinality))
+            if output_kind == "category_code"
+            else 0.0
+        )
+        input_count = len(spec.get("inputs", []) or [])
+        compute_cost = compute_input_penalty * max(0, input_count - 1)
+        return float(business_bonus - width_cost - compute_cost)
+
+    def static_score(index: int) -> float:
+        item = by_index[index]
+        return (
+            float(item.stable_gini)
+            + 0.15 * float(item.mean_gini)
+            + static_adjustment(index)
+        )
+
+    ranked = sorted(by_index, key=static_score, reverse=True)
     pool_size = min(
         len(ranked),
         max(max_keep, int(max_keep) * max(1, int(candidate_pool_multiplier))),
@@ -339,20 +375,8 @@ def select_complementary_features(
 
             family = families.get(feature, "")
             repeated_family = family_counts.get(family, 0) if family else 0
-            raw_priority = (
-                float(specs[feature].get("priority", 0.0))
-                if feature < len(specs)
-                else 0.0
-            )
-            business_bonus = (
-                max(0.0, raw_priority - 8.0) * business_priority_weight
-                if family.startswith("business_")
-                else 0.0
-            )
             score = (
-                float(quality_item.stable_gini)
-                + 0.15 * float(quality_item.mean_gini)
-                + business_bonus
+                static_score(feature)
                 - correlation_penalty * max_corr
                 - input_overlap_penalty * max_overlap
                 - family_penalty * min(repeated_family, 3)
