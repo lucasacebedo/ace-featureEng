@@ -14,7 +14,8 @@ def test_business_concepts_recognize_credit_relationship_inputs():
     assert infer_business_concept("Current Credit Limit", "limit").concept == "credit_limit"
     assert infer_business_concept("Outstanding Principal", "balance").concept == "outstanding_principal"
     assert infer_business_concept("Original Loan Amount", "amount").concept == "original_amount"
-    assert infer_business_concept("Current Asset Value", "numeric").concept == "asset_value"
+    assert infer_business_concept("Current Asset Value", "numeric").concept == "current_asset_value"
+    assert infer_business_concept("Original Asset Value", "numeric").concept == "original_asset_value"
 
 
 def test_business_planner_emits_canonical_ratios_only():
@@ -137,6 +138,8 @@ def test_business_window_planner_creates_catalog_style_windows():
     assert "current_limit_l12m_maximum" in by_name
     assert "current_limit_l12m_minimum" in by_name
     assert "current_balance_over_current_limit_l3m" in by_name
+    assert "current_balance_current_over_l3m_average" in by_name
+    assert "current_balance_current_over_l6m_average" in by_name
     assert by_name["current_balance_over_current_limit_l3m"]["operator"] == "sum_ratio"
 
     assert "delinquency_status_l3m_worst" in by_name

@@ -35,7 +35,12 @@ _RELATIONS: tuple[BusinessRelationRule, ...] = (
         "principal_remaining",
         12.5,
     ),
+    BusinessRelationRule("current_balance", "current_asset_value", "loan_to_value", 13.2),
     BusinessRelationRule("current_balance", "asset_value", "loan_to_value", 13.0),
+    BusinessRelationRule("original_amount", "original_asset_value", "original_loan_to_value", 13.2),
+    BusinessRelationRule("original_amount", "asset_value", "original_loan_to_value", 13.0),
+    BusinessRelationRule("maximum_balance", "credit_limit", "highest_utilisation", 12.2),
+    BusinessRelationRule("minimum_balance", "credit_limit", "lowest_utilisation", 12.2),
     BusinessRelationRule("debit", "credit", "debits_to_credits", 11.8),
     BusinessRelationRule("cash_advance", "credit_limit", "cash_advance_to_limit", 11.5),
     BusinessRelationRule("cash_advance", "debit", "cash_advance_share_of_debits", 11.0),
@@ -97,6 +102,24 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
             "outstanding-principal phrase",
         )
 
+    if (
+        _has(n, "original asset", "initial asset", "original collateral", "valor activo original")
+    ):
+        return BusinessConcept(
+            "original_asset_value",
+            1.0,
+            "original asset/collateral value phrase",
+        )
+
+    if (
+        _has(n, "current asset", "current collateral", "current property", "valor activo actual")
+    ):
+        return BusinessConcept(
+            "current_asset_value",
+            1.0,
+            "current asset/collateral value phrase",
+        )
+
     if _has(
         n,
         "asset value",
@@ -108,7 +131,7 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "valor garantia",
         "valor inmueble",
     ):
-        return BusinessConcept("asset_value", 1.0, "asset/collateral value phrase")
+        return BusinessConcept("asset_value", 0.9, "generic asset/collateral value phrase")
 
     if _has(
         n,
@@ -314,6 +337,9 @@ def _relation_roles_compatible(
         "balance_remaining",
         "principal_remaining",
         "loan_to_value",
+        "original_loan_to_value",
+        "highest_utilisation",
+        "lowest_utilisation",
         "cash_advance_to_limit",
         "cash_advance_share_of_debits",
     }:
@@ -592,6 +618,48 @@ def plan_business_window_features(
                         "window_months": int(months),
                     }
                 )
+
+    # Current-vs-history ratios are computed in one fused sum-ratio operation.
+    # Repeating the current numerator N times gives N*current/sum(window),
+    # which is exactly current/mean(window), without materialising the mean.
+    for group, concept, role, confidence in group_meta:
+        if concept == "current_balance":
+            allowed_windows = {3, 6}
+        elif concept == "arrears":
+            allowed_windows = {6}
+        else:
+            continue
+        by_period = {
+            int(period): int(index)
+            for period, index in zip(group.periods, group.inputs, strict=True)
+        }
+        current_index = by_period.get(1)
+        if current_index is None:
+            continue
+        for months in windows:
+            if months not in allowed_windows:
+                continue
+            window_inputs = _window_inputs(group, months)
+            if window_inputs is None:
+                continue
+            specs.append(
+                {
+                    "name": f"{group.name}_current_over_l{months}m_average",
+                    "family": "business_window_ratio",
+                    "operator": "sum_ratio",
+                    "inputs": [current_index] * months + window_inputs,
+                    "depth": 2,
+                    "estimated_cardinality": min(
+                        max(int(rows), 1),
+                        max(int(unique_counts[index]) for index in window_inputs),
+                    ),
+                    "output_kind": "numeric",
+                    "priority": float(12.1 + 0.5 * confidence),
+                    "business_relation": f"{concept}_current_to_average_l{months}m",
+                    "business_confidence": confidence,
+                    "window_months": int(months),
+                }
+            )
 
     # Ratios over windows use sums of numerator and denominator series. This
     # reproduces economic definitions such as average utilisation more faithfully
