@@ -16,6 +16,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import psutil
+from generic_150_datasets import OPENML_GENERIC_150_IDS
+from generic_150_suite import dataset_profile, encode_target, load_openml
 from scipy import sparse
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
@@ -32,8 +34,6 @@ from varclus_ace import VarClusACE
 from xgboost import XGBClassifier
 
 from ace_feature_eng import AceFeatureEngineer
-from generic_150_datasets import OPENML_GENERIC_150_IDS
-from generic_150_suite import dataset_profile, encode_target, load_openml
 
 EXPERIMENTS = ("raw_xgb", "ace_fe_xgb", "ace_fe_varclus_xgb")
 
