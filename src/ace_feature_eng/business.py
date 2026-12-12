@@ -470,6 +470,15 @@ def _aggregate_operations(concept: str, role: str, months: int) -> tuple[tuple[s
         return (("nonzero_count", "event_count", 12.0),)
 
 
+    if role == "count":
+        if months not in {3, 6}:
+            return ()
+        return (
+            ("sum", "total", 11.8),
+            ("mean", "average", 11.2),
+            ("nonzero_count", "active_months", 11.0),
+        )
+
     if concept in {"minimum_balance"}:
         return (("minimum", "minimum", 12.0),) if months in {3, 6} else ()
     if concept in {"maximum_balance"}:
@@ -493,14 +502,6 @@ def _aggregate_operations(concept: str, role: str, months: int) -> tuple[tuple[s
         "amount",
     } or role in {"amount", "payment"}:
         return (("mean", "average", 11.5),) if months in {3, 6} else ()
-    if role == "count":
-        if months not in {3, 6}:
-            return ()
-        return (
-            ("sum", "total", 11.8),
-            ("mean", "average", 11.2),
-            ("nonzero_count", "active_months", 11.0),
-        )
     return ()
 
 
