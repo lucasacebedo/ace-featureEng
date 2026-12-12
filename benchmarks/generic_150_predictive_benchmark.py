@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import json
 import math
 import os
@@ -36,6 +37,25 @@ from xgboost import XGBClassifier
 from ace_feature_eng import AceFeatureEngineer
 
 EXPERIMENTS = ("raw_xgb", "ace_fe_xgb", "ace_fe_varclus_xgb")
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _package_version(name: str) -> str | None:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def _git_sha(path: Path) -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(path), "rev-parse", "HEAD"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except Exception:
+        return None
 
 
 def _safe_sysctl(name: str) -> str | None:
@@ -64,7 +84,58 @@ def system_info() -> dict[str, Any]:
         "omp_threads": os.environ.get("OMP_NUM_THREADS"),
         "veclib_threads": os.environ.get("VECLIB_MAXIMUM_THREADS"),
         "openblas_threads": os.environ.get("OPENBLAS_NUM_THREADS"),
+        "ace_feature_eng_sha": _git_sha(ROOT),
+        "ace_varclus_sha": (
+            os.environ.get("ACE_VARCLUS_SHA")
+            or _git_sha(
+                Path(
+                    os.environ.get(
+                        "ACE_VARCLUS_DIR",
+                        ROOT / ".bench_deps" / "ace-varclus",
+                    )
+                )
+            )
+        ),
+        "versions": {
+            name: _package_version(name)
+            for name in (
+                "ace-feature-eng",
+                "varclus-ace",
+                "xgboost",
+                "scikit-learn",
+                "numpy",
+                "pandas",
+                "openml",
+            )
+        },
     }
+
+
+def _openml_cache_file(openml_id: int) -> Path:
+    return (
+        Path.home()
+        / ".openml"
+        / "org"
+        / "openml"
+        / "www"
+        / "datasets"
+        / str(openml_id)
+        / f"dataset_{openml_id}.pq"
+    )
+
+
+def _load_openml_with_retry(openml_id: int):
+    try:
+        return load_openml(openml_id)
+    except Exception as first:
+        cache_file = _openml_cache_file(openml_id)
+        if not cache_file.exists():
+            raise
+        try:
+            cache_file.unlink()
+        except OSError:
+            raise first
+        return load_openml(openml_id)
 
 
 def _stratified_cap(
@@ -964,7 +1035,9 @@ def main() -> int:
 
         try:
             load_started = time.perf_counter()
-            X, y_raw, dataset_name, load_mode = load_openml(int(openml_id))
+            X, y_raw, dataset_name, load_mode = _load_openml_with_retry(
+                int(openml_id)
+            )
             load_seconds = time.perf_counter() - load_started
             profile = dataset_profile(X, y_raw)
             y = encode_target(y_raw)
