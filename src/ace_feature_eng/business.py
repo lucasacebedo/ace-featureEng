@@ -282,6 +282,45 @@ def _clean(name: str) -> str:
     return "_".join(_normalize(name).split())
 
 
+def _relation_roles_compatible(
+    label: str,
+    numerator_role: str,
+    denominator_role: str,
+) -> bool:
+    amount_like = {
+        "amount",
+        "balance",
+        "limit",
+        "payment",
+        "payment_due",
+        "arrears",
+        "rate",
+        "numeric",
+    }
+    if label == "broken_promise_rate":
+        return numerator_role == "count" and denominator_role == "count"
+    if label == "debits_to_credits":
+        return numerator_role == denominator_role and numerator_role in {
+            "count",
+            "amount",
+            "numeric",
+        }
+    if label in {
+        "utilisation",
+        "payment_to_statement_balance",
+        "payment_to_balance",
+        "payment_coverage",
+        "arrears_to_balance",
+        "balance_remaining",
+        "principal_remaining",
+        "loan_to_value",
+        "cash_advance_to_limit",
+        "cash_advance_share_of_debits",
+    }:
+        return numerator_role in amount_like and denominator_role in amount_like
+    return True
+
+
 def plan_business_features(
     names: list[str],
     roles: list[str],
@@ -326,6 +365,12 @@ def plan_business_features(
         for numerator in numerators:
             for denominator in denominators:
                 if numerator == denominator:
+                    continue
+                if not _relation_roles_compatible(
+                    rule.label,
+                    str(roles[numerator]),
+                    str(roles[denominator]),
+                ):
                     continue
                 if not _compatible_period(names[numerator], names[denominator]):
                     continue
@@ -423,6 +468,7 @@ def _aggregate_operations(concept: str, role: str, months: int) -> tuple[tuple[s
 
     if role == "flag":
         return (("nonzero_count", "event_count", 12.0),)
+
 
     if concept in {"minimum_balance"}:
         return (("minimum", "minimum", 12.0),) if months in {3, 6} else ()
@@ -559,8 +605,14 @@ def plan_business_window_features(
         right_groups = by_concept.get(rule.denominator, ())
         if not left_groups or not right_groups:
             continue
-        for left_group, _, left_conf in left_groups:
-            for right_group, _, right_conf in right_groups:
+        for left_group, left_role, left_conf in left_groups:
+            for right_group, right_role, right_conf in right_groups:
+                if not _relation_roles_compatible(
+                    rule.label,
+                    left_role,
+                    right_role,
+                ):
+                    continue
                 for months in windows:
                     if months not in {3, 6, 12}:
                         continue
