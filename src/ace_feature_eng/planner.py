@@ -10,6 +10,8 @@ ALLOWED_FAMILIES = frozenset(
     {
         "amount_flag",
         "business_ratio",
+        "business_window",
+        "business_window_ratio",
         "controlled_cross",
         "deltas",
         "delinquency",

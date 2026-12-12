@@ -39,6 +39,7 @@ _RELATIONS: tuple[BusinessRelationRule, ...] = (
     BusinessRelationRule("debit", "credit", "debits_to_credits", 11.8),
     BusinessRelationRule("cash_advance", "credit_limit", "cash_advance_to_limit", 11.5),
     BusinessRelationRule("cash_advance", "debit", "cash_advance_share_of_debits", 11.0),
+    BusinessRelationRule("broken_promise", "promise_made", "broken_promise_rate", 12.0),
 )
 
 
@@ -117,6 +118,41 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "anticipo efectivo",
     ):
         return BusinessConcept("cash_advance", 1.0, "cash-advance phrase")
+
+    if _has(n, "broken promise", "broken promises", "promesa rota", "promesas rotas"):
+        return BusinessConcept("broken_promise", 1.0, "broken-promise phrase")
+
+    if _has(n, "promises made", "promise made", "promesas realizadas", "promesas hechas"):
+        return BusinessConcept("promise_made", 1.0, "promise-made phrase")
+
+    if _has(
+        n,
+        "customer total assets",
+        "customer assets",
+        "total assets",
+        "activos totales",
+        "activos cliente",
+    ):
+        return BusinessConcept("customer_assets", 0.95, "customer-assets phrase")
+
+    if _has(n, "minimum balance", "min balance", "saldo minimo"):
+        return BusinessConcept("minimum_balance", 1.0, "minimum-balance phrase")
+
+    if _has(n, "maximum balance", "max balance", "saldo maximo"):
+        return BusinessConcept("maximum_balance", 1.0, "maximum-balance phrase")
+
+    if _has(
+        n,
+        "delinquency status",
+        "missed payments",
+        "missed payment",
+        "estado mora",
+        "pagos incumplidos",
+    ):
+        return BusinessConcept("delinquency_status", 1.0, "delinquency-status phrase")
+
+    if _has(n, "account status", "customer status", "client status", "estado cuenta", "estado cliente"):
+        return BusinessConcept("account_status", 0.95, "ordinal status phrase")
 
     if _has(
         n,
@@ -293,6 +329,11 @@ def plan_business_features(
                     continue
                 if not _compatible_period(names[numerator], names[denominator]):
                     continue
+                numerator_period = temporal_signature(names[numerator])
+                denominator_period = temporal_signature(names[denominator])
+                if numerator_period is not None or denominator_period is not None:
+                    if numerator_period != "m1" or denominator_period != "m1":
+                        continue
                 confidence = (
                     matches[numerator].confidence
                     + matches[denominator].confidence
@@ -334,6 +375,256 @@ def plan_business_features(
 
     specs.sort(key=lambda item: float(item["priority"]), reverse=True)
     return specs[: int(cap)]
+
+
+def _dominant(values: list[str], fallback: str) -> str:
+    if not values:
+        return fallback
+    counts: dict[str, int] = {}
+    for value in values:
+        counts[value] = counts.get(value, 0) + 1
+    return max(counts, key=lambda value: (counts[value], value))
+
+
+def _window_inputs(group, months: int) -> list[int] | None:
+    by_period = {
+        int(period): int(index)
+        for period, index in zip(group.periods, group.inputs, strict=True)
+    }
+    needed = list(range(1, int(months) + 1))
+    if not all(period in by_period for period in needed):
+        return None
+    return [by_period[period] for period in needed]
+
+
+def _aggregate_operations(concept: str, role: str, months: int) -> tuple[tuple[str, str, float], ...]:
+    if concept in {"account_status"} or role == "status":
+        ops: list[tuple[str, str, float]] = [
+            ("minimum", "best", 12.1),
+            ("maximum", "worst", 12.3),
+        ]
+        if concept == "delinquency_status":
+            if months == 3:
+                ops.extend(
+                    [
+                        ("count_equal_one", "count_eq_1", 12.0),
+                        ("count_ge_one", "count_ge_1", 12.1),
+                    ]
+                )
+            elif months == 6:
+                ops.extend(
+                    [
+                        ("count_equal_one", "count_eq_1", 11.8),
+                        ("count_ge_two", "count_ge_2", 12.0),
+                        ("count_ge_three", "count_ge_3", 12.0),
+                    ]
+                )
+        return tuple(ops)
+
+    if role == "flag":
+        return (("nonzero_count", "event_count", 12.0),)
+
+    if concept in {"minimum_balance"}:
+        return (("minimum", "minimum", 12.0),) if months in {3, 6} else ()
+    if concept in {"maximum_balance"}:
+        return (("maximum", "maximum", 12.0),) if months in {3, 6} else ()
+    if concept in {"credit_limit", "customer_assets"}:
+        return (
+            ("minimum", "minimum", 11.7),
+            ("maximum", "maximum", 11.9),
+        )
+    if concept == "arrears":
+        return (("mean", "average", 11.8),) if months == 6 else ()
+    if concept == "current_balance":
+        return (("mean", "average", 12.0),) if months in {3, 6} else ()
+    if concept in {"payment_due"}:
+        return (("mean", "average", 11.8),) if months == 3 else ()
+    if concept in {
+        "payment",
+        "cash_advance",
+        "debit",
+        "credit",
+        "amount",
+    } or role in {"amount", "payment"}:
+        return (("mean", "average", 11.5),) if months in {3, 6} else ()
+    if role == "count":
+        if months not in {3, 6}:
+            return ()
+        return (
+            ("sum", "total", 11.8),
+            ("mean", "average", 11.2),
+            ("nonzero_count", "active_months", 11.0),
+        )
+    return ()
+
+
+def plan_business_window_features(
+    names: list[str],
+    roles: list[str],
+    unique_counts: list[int],
+    rows: int,
+    *,
+    windows: tuple[int, ...] = (3, 6, 12),
+    max_features: int | None = None,
+) -> tuple[list[dict[str, object]], set[str]]:
+    """Create bounded business aggregates over recognized monthly series.
+
+    Only L3M/L6M/L12M-style windows with complete month coverage are considered.
+    The operation family depends on the economic concept: statuses get extrema,
+    activity variables get counts/sums, and monetary variables get averages.
+    """
+
+    from .temporal import detect_temporal_groups
+
+    groups = detect_temporal_groups(names, min_points=3)
+    if not groups:
+        return [], set()
+
+    specs: list[dict[str, object]] = []
+    covered: set[str] = set()
+    group_meta: list[tuple[object, str, str, float]] = []
+
+    for group in groups:
+        member_roles = [str(roles[index]) for index in group.inputs]
+        role = _dominant(member_roles, "numeric")
+        member_concepts = [
+            infer_business_concept(names[index], roles[index])
+            for index in group.inputs
+        ]
+        recognized = [match for match in member_concepts if match.concept != "unknown"]
+        concept = _dominant(
+            [match.concept for match in recognized],
+            "unknown",
+        )
+        confidence = (
+            float(sum(match.confidence for match in recognized) / len(recognized))
+            if recognized
+            else 0.0
+        )
+
+        relevant_role = role in {
+            "amount",
+            "balance",
+            "limit",
+            "payment",
+            "payment_due",
+            "arrears",
+            "count",
+            "status",
+            "flag",
+        }
+        if concept == "unknown" and not relevant_role:
+            continue
+
+        covered.add(str(group.name))
+        group_meta.append((group, concept, role, confidence))
+        for months in windows:
+            inputs = _window_inputs(group, months)
+            if inputs is None:
+                continue
+            for operator, label, priority in _aggregate_operations(
+                concept,
+                role,
+                months,
+            ):
+                specs.append(
+                    {
+                        "name": f"{group.name}_l{months}m_{label}",
+                        "family": "business_window",
+                        "operator": operator,
+                        "inputs": inputs,
+                        "depth": 1,
+                        "estimated_cardinality": min(
+                            max(int(rows), 1),
+                            max(int(unique_counts[index]) for index in inputs),
+                        ),
+                        "output_kind": "numeric",
+                        "priority": float(priority + 0.5 * confidence),
+                        "business_relation": f"{concept}_{label}_l{months}m",
+                        "business_confidence": confidence,
+                        "window_months": int(months),
+                    }
+                )
+
+    # Ratios over windows use sums of numerator and denominator series. This
+    # reproduces economic definitions such as average utilisation more faithfully
+    # than averaging month-level ratios.
+    by_concept: dict[str, list[tuple[object, str, float]]] = {}
+    for group, concept, role, confidence in group_meta:
+        if concept != "unknown":
+            by_concept.setdefault(concept, []).append((group, role, confidence))
+
+    for rule in _RELATIONS:
+        left_groups = by_concept.get(rule.numerator, ())
+        right_groups = by_concept.get(rule.denominator, ())
+        if not left_groups or not right_groups:
+            continue
+        for left_group, _, left_conf in left_groups:
+            for right_group, _, right_conf in right_groups:
+                for months in windows:
+                    if months not in {3, 6, 12}:
+                        continue
+                    left_inputs = _window_inputs(left_group, months)
+                    right_inputs = _window_inputs(right_group, months)
+                    if left_inputs is None or right_inputs is None:
+                        continue
+                    # Keep only catalog-style windows for relationships where
+                    # longer history is economically useful.
+                    if rule.label in {
+                        "payment_to_statement_balance",
+                        "payment_coverage",
+                        "broken_promise_rate",
+                        "debits_to_credits",
+                    } and months not in {3, 6}:
+                        continue
+                    if rule.label == "cash_advance_share_of_debits" and months != 3:
+                        continue
+                    if rule.label == "cash_advance_to_limit" and months not in {3, 6}:
+                        continue
+
+                    confidence = (left_conf + right_conf) / 2.0
+                    specs.append(
+                        {
+                            "name": (
+                                f"{left_group.name}_over_{right_group.name}"
+                                f"_l{months}m"
+                            ),
+                            "family": "business_window_ratio",
+                            "operator": "sum_ratio",
+                            "inputs": left_inputs + right_inputs,
+                            "depth": 2,
+                            "estimated_cardinality": min(
+                                max(int(rows), 1),
+                                max(
+                                    max(int(unique_counts[index]) for index in left_inputs),
+                                    max(int(unique_counts[index]) for index in right_inputs),
+                                ),
+                            ),
+                            "output_kind": "numeric",
+                            "priority": float(rule.priority + 0.5 * confidence),
+                            "business_relation": f"{rule.label}_l{months}m",
+                            "business_confidence": confidence,
+                            "window_months": int(months),
+                        }
+                    )
+
+    # Deduplicate by name, keeping the strongest business interpretation.
+    by_name: dict[str, dict[str, object]] = {}
+    for spec in specs:
+        name = str(spec["name"])
+        previous = by_name.get(name)
+        if previous is None or float(spec["priority"]) > float(previous["priority"]):
+            by_name[name] = spec
+    specs = sorted(
+        by_name.values(),
+        key=lambda item: float(item["priority"]),
+        reverse=True,
+    )
+
+    cap = max_features
+    if cap is None:
+        cap = min(192, max(24, 8 * math.ceil(math.sqrt(max(len(names), 1)))))
+    return specs[: int(cap)], covered
 
 
 def business_semantic_summary(

@@ -11,7 +11,11 @@ from sklearn.base import BaseEstimator, TransformerMixin
 
 from . import _reference
 from .budget import ExecutionPreview, PlanEstimate, choose_effort, policy_for
-from .business import business_semantic_summary, plan_business_features
+from .business import (
+    business_semantic_summary,
+    plan_business_features,
+    plan_business_window_features,
+)
 from .planner import apply_directive, apply_series_directive, build_context, request_directive
 from .quality import rank_binary_features, select_complementary_features, stratified_sample_indices
 from .temporal import (
@@ -181,16 +185,37 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             self.unique_counts_,
             len(frame),
         )
+        business_window_specs, covered_temporal_series = (
+            plan_business_window_features(
+                names,
+                self.roles_,
+                self.unique_counts_,
+                len(frame),
+            )
+        )
         specs.extend(business_specs)
+        specs.extend(business_window_specs)
         specs.extend(plan_window_features(names))
         specs = self._dedupe_specs(specs)
-        temporal_groups = detect_temporal_groups(names)
+        temporal_groups = [
+            group
+            for group in detect_temporal_groups(names)
+            if group.name not in covered_temporal_series
+        ]
         self.business_semantics_ = business_semantic_summary(names, self.roles_)
-        self.business_semantics_["planned_business_features"] = len(business_specs)
+        self.business_semantics_["planned_business_features"] = (
+            len(business_specs) + len(business_window_specs)
+        )
+        self.business_semantics_["planned_business_window_features"] = len(
+            business_window_specs
+        )
+        self.business_semantics_["covered_temporal_series"] = sorted(
+            covered_temporal_series
+        )
         self.business_semantics_["planned_business_relations"] = sorted(
             {
                 str(spec.get("business_relation"))
-                for spec in business_specs
+                for spec in business_specs + business_window_specs
                 if spec.get("business_relation")
             }
         )

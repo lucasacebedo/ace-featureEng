@@ -270,7 +270,7 @@ def select_complementary_features(
             index
             for index in by_index
             if index < len(specs)
-            and str(specs[index].get("family", "")) == "business_ratio"
+            and str(specs[index].get("family", "")).startswith("business_")
         ),
         key=lambda index: float(specs[index].get("priority", 0.0)),
         reverse=True,
@@ -346,7 +346,7 @@ def select_complementary_features(
             )
             business_bonus = (
                 max(0.0, raw_priority - 8.0) * business_priority_weight
-                if family == "business_ratio"
+                if family.startswith("business_")
                 else 0.0
             )
             score = (
