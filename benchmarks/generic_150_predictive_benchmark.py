@@ -133,8 +133,8 @@ def _load_openml_with_retry(openml_id: int):
             raise
         try:
             cache_file.unlink()
-        except OSError:
-            raise first
+        except OSError as cleanup_error:
+            raise first from cleanup_error
         return load_openml(openml_id)
 
 
