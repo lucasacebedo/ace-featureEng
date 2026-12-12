@@ -165,7 +165,7 @@ def main() -> int:
     varclus_train_transform_seconds = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    selected_test = selector.transform(fe_test)
+    selector.transform(fe_test)
     varclus_test_transform_seconds = time.perf_counter() - t0
 
     varclus_total_seconds = (

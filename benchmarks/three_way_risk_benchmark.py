@@ -6,8 +6,8 @@ import os
 import platform
 import subprocess
 import sys
-import time
 import tempfile
+import time
 import warnings
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -19,12 +19,20 @@ import pandas as pd
 import psutil
 import truststore
 from feature_engine.creation import DecisionTreeFeatures
+from risk_datasets import DATASETS_BY_KEY, RISK_DATASETS, RiskDataset
+from risk_suite import encode_binary_target, load_dataset
 from scipy import sparse
 from sklearn.compose import ColumnTransformer
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import average_precision_score, brier_score_loss, log_loss, roc_auc_score, roc_curve
+from sklearn.metrics import (
+    average_precision_score,
+    brier_score_loss,
+    log_loss,
+    roc_auc_score,
+    roc_curve,
+)
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
@@ -32,8 +40,6 @@ from varclus_ace import VarClusACE
 from xgboost import XGBClassifier
 
 from ace_feature_eng import AceFeatureEngineer
-from risk_datasets import DATASETS_BY_KEY, RISK_DATASETS, RiskDataset
-from risk_suite import encode_binary_target, load_dataset
 
 truststore.inject_into_ssl()
 
@@ -77,7 +83,7 @@ def _retry_openml_cache(spec: RiskDataset):
             try:
                 cache_file.unlink()
             except OSError:
-                raise first
+                raise first from exc
             return load_dataset(spec)
         raise
 

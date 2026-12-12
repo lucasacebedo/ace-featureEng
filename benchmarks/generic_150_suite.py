@@ -14,11 +14,11 @@ import numpy as np
 import openml
 import pandas as pd
 import truststore
+from generic_150_datasets import OPENML_GENERIC_150_IDS
 from sklearn.model_selection import train_test_split
 from varclus_ace import VarClusACE
 
 from ace_feature_eng import AceFeatureEngineer
-from generic_150_datasets import OPENML_GENERIC_150_IDS
 
 truststore.inject_into_ssl()
 
