@@ -15,7 +15,7 @@ def test_detects_monthly_series_oldest_to_newest():
     assert groups[0].inputs == (5, 4, 3, 2, 1, 0)
 
 
-def test_temporal_metrics_capture_direction_and_rsi():
+def test_temporal_metrics_capture_direction_extremes_and_activity():
     matrix = np.array([
         [6, 5, 4, 3, 2, 1],
         [1, 2, 3, 4, 5, 6],
@@ -26,9 +26,10 @@ def test_temporal_metrics_capture_direction_and_rsi():
     idx = {name: i for i, name in enumerate(TEMPORAL_METRICS)}
     assert out[0, idx["slope"]] > 0
     assert out[1, idx["slope"]] < 0
-    assert out[0, idx["rsi"]] == 100.0
-    assert out[1, idx["rsi"]] == 0.0
-    assert out[2, idx["rsi"]] == 50.0
+    assert out[0, idx["minimum"]] == 1.0
+    assert out[0, idx["maximum"]] == 6.0
+    assert out[0, idx["nonzero_count"]] == 6.0
+    assert out[2, idx["current_to_mean_ratio"]] == 1.0
 
 
 def test_plans_recent_vs_long_and_previous_windows():

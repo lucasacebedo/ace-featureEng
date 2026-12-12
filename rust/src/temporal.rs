@@ -33,6 +33,7 @@ where
     }
 
     let mut count = 0usize;
+    let mut nonzero_count = 0usize;
     let mut sum = 0.0;
     let mut sum_sq = 0.0;
     let mut sum_x = 0.0;
@@ -40,18 +41,8 @@ where
     let mut sum_xy = 0.0;
     let mut first = f64::NAN;
     let mut last = f64::NAN;
-    let mut min_value = f64::INFINITY;
-    let mut max_value = f64::NEG_INFINITY;
-    let mut peak = f64::NEG_INFINITY;
-    let mut drawdown_abs: f64 = 0.0;
-
-    let mut prev = f64::NAN;
-    let mut prev_prev = f64::NAN;
-    let mut gains = 0.0;
-    let mut losses = 0.0;
-    let mut valid_steps = 0usize;
-    let mut second_sum = 0.0;
-    let mut second_count = 0usize;
+    let mut minimum = f64::INFINITY;
+    let mut maximum = f64::NEG_INFINITY;
 
     let width = inputs.len();
     let recent_n = width.min(3);
@@ -66,13 +57,14 @@ where
     for (position, &input) in inputs.iter().enumerate() {
         let value = value_at(input);
         if !value.is_finite() {
-            prev_prev = prev;
-            prev = f64::NAN;
             continue;
         }
 
         let x = position as f64;
         count += 1;
+        if value.abs() > EPS {
+            nonzero_count += 1;
+        }
         sum += value;
         sum_sq += value * value;
         sum_x += x;
@@ -83,10 +75,8 @@ where
             first = value;
         }
         last = value;
-        min_value = min_value.min(value);
-        max_value = max_value.max(value);
-        peak = peak.max(value);
-        drawdown_abs = drawdown_abs.max(peak - value);
+        minimum = minimum.min(value);
+        maximum = maximum.max(value);
 
         if position >= recent_start {
             recent_sum += value;
@@ -96,22 +86,6 @@ where
             previous_sum += value;
             previous_count += 1;
         }
-
-        if prev.is_finite() {
-            let delta = value - prev;
-            valid_steps += 1;
-            if delta > 0.0 {
-                gains += delta;
-            } else if delta < 0.0 {
-                losses -= delta;
-            }
-        }
-        if prev.is_finite() && prev_prev.is_finite() {
-            second_sum += value - 2.0 * prev + prev_prev;
-            second_count += 1;
-        }
-        prev_prev = prev;
-        prev = value;
     }
 
     if count == 0 {
@@ -129,49 +103,23 @@ where
     } else {
         f64::NAN
     };
-    let acceleration = if second_count > 0 {
-        second_sum / second_count as f64
-    } else {
-        f64::NAN
-    };
-    let momentum = last - first;
-
-    let rsi = if valid_steps == 0 {
-        f64::NAN
-    } else {
-        let avg_gain = gains / valid_steps as f64;
-        let avg_loss = losses / valid_steps as f64;
-        match (avg_gain > EPS, avg_loss > EPS) {
-            (false, false) => 50.0,
-            (true, false) => 100.0,
-            (false, true) => 0.0,
-            (true, true) => {
-                let rs = avg_gain / avg_loss;
-                100.0 - 100.0 / (1.0 + rs)
-            }
-        }
-    };
-
-    let span = max_value - min_value;
+    let span = maximum - minimum;
     let current_position = if span.is_finite() && span > EPS {
-        (last - min_value) / span
+        (last - minimum) / span
     } else {
         0.5
     };
-    let max_drawdown = if span.is_finite() && span > EPS {
-        drawdown_abs / span
-    } else {
-        0.0
-    };
+    let momentum = last - first;
+    let current_to_mean_ratio = safe_ratio(last, mean);
 
-    let recent = if recent_count > 0 {
-        recent_sum / recent_count as f64
-    } else {
-        f64::NAN
-    };
-    let recent_long_ratio = safe_ratio(recent, mean);
-    let recent_previous_ratio = if width >= recent_n * 2 && previous_count > 0 {
-        safe_ratio(recent, previous_sum / previous_count as f64)
+    let recent_previous_ratio = if width >= recent_n * 2
+        && recent_count > 0
+        && previous_count > 0
+    {
+        safe_ratio(
+            recent_sum / recent_count as f64,
+            previous_sum / previous_count as f64,
+        )
     } else {
         f64::NAN
     };
@@ -180,12 +128,12 @@ where
         mean,
         volatility,
         slope,
-        acceleration,
-        momentum,
-        rsi,
+        minimum,
+        maximum,
+        nonzero_count as f64,
         current_position,
-        max_drawdown,
-        recent_long_ratio,
+        momentum,
+        current_to_mean_ratio,
         recent_previous_ratio,
     ]);
 }
@@ -267,12 +215,13 @@ mod tests {
         }];
         let out = transform(&data, 1, 6, &groups);
         assert!(out[2] > 0.0);
-        assert_eq!(out[5], 100.0);
+        assert_eq!(out[4], 6.0);
+        assert_eq!(out[5], 6.0);
         assert_eq!(out[6], 1.0);
     }
 
     #[test]
-    fn flat_series_has_neutral_rsi() {
+    fn flat_series_has_expected_business_metrics() {
         let data = [4.0, 4.0, 4.0, 4.0];
         let groups = [TemporalGroupSpec {
             name: "x".into(),
@@ -280,6 +229,8 @@ mod tests {
             periods: vec![4, 3, 2, 1],
         }];
         let out = transform(&data, 1, 4, &groups);
-        assert_eq!(out[5], 50.0);
+        assert_eq!(out[3], 4.0);
+        assert_eq!(out[4], 4.0);
+        assert_eq!(out[5], 4.0);
     }
 }

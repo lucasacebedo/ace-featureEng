@@ -178,12 +178,12 @@ TEMPORAL_METRICS: tuple[str, ...] = (
     "mean",
     "volatility",
     "slope",
-    "acceleration",
-    "momentum",
-    "rsi",
+    "minimum",
+    "maximum",
+    "nonzero_count",
     "current_position",
-    "max_drawdown",
-    "recent_long_ratio",
+    "momentum",
+    "current_to_mean_ratio",
     "recent_previous_ratio",
 )
 
@@ -218,7 +218,12 @@ def _group_metrics(values: np.ndarray) -> dict[str, np.ndarray]:
     finite = np.isfinite(values)
     counts = finite.sum(axis=1)
     safe = np.where(finite, values, 0.0)
-    mean = np.divide(safe.sum(axis=1), counts, out=np.full(rows, np.nan), where=counts > 0)
+    mean = np.divide(
+        safe.sum(axis=1),
+        counts,
+        out=np.full(rows, np.nan),
+        where=counts > 0,
+    )
 
     centered = np.where(finite, values - mean[:, None], 0.0)
     variance = np.divide(
@@ -244,72 +249,32 @@ def _group_metrics(values: np.ndarray) -> dict[str, np.ndarray]:
         where=(n >= 2) & (np.abs(denom) > 1e-12),
     )
 
-    diffs = np.diff(values, axis=1)
-    valid_diff = np.isfinite(values[:, :-1]) & np.isfinite(values[:, 1:])
     first = _first_finite(values)
     last = _last_finite(values)
     momentum = last - first
 
-    second = np.diff(values, n=2, axis=1) if width >= 3 else np.empty((rows, 0))
-    valid_second = (
-        np.isfinite(values[:, :-2]) & np.isfinite(values[:, 1:-1]) & np.isfinite(values[:, 2:])
-        if width >= 3
-        else np.empty((rows, 0), dtype=bool)
-    )
-    acceleration = (
-        _nanmean_rows(np.where(valid_second, second, np.nan))
-        if width >= 3
-        else np.full(rows, np.nan)
+    minimum = np.min(np.where(finite, values, np.inf), axis=1)
+    maximum = np.max(np.where(finite, values, -np.inf), axis=1)
+    minimum[counts == 0] = np.nan
+    maximum[counts == 0] = np.nan
+    nonzero_count = np.sum(finite & (np.abs(values) > 1e-12), axis=1).astype(
+        np.float64
     )
 
-    gains = np.where(valid_diff & (diffs > 0), diffs, 0.0).sum(axis=1)
-    losses = np.where(valid_diff & (diffs < 0), -diffs, 0.0).sum(axis=1)
-    steps = valid_diff.sum(axis=1)
-    avg_gain = np.divide(gains, steps, out=np.zeros(rows), where=steps > 0)
-    avg_loss = np.divide(losses, steps, out=np.zeros(rows), where=steps > 0)
-    rsi = np.full(rows, np.nan)
-    active = steps > 0
-    flat = active & (avg_gain <= 1e-12) & (avg_loss <= 1e-12)
-    only_gain = active & (avg_gain > 1e-12) & (avg_loss <= 1e-12)
-    only_loss = active & (avg_gain <= 1e-12) & (avg_loss > 1e-12)
-    mixed = active & (avg_gain > 1e-12) & (avg_loss > 1e-12)
-    rsi[flat] = 50.0
-    rsi[only_gain] = 100.0
-    rsi[only_loss] = 0.0
-    rs = np.divide(avg_gain[mixed], avg_loss[mixed])
-    rsi[mixed] = 100.0 - 100.0 / (1.0 + rs)
-
-    mins = np.min(np.where(finite, values, np.inf), axis=1)
-    maxs = np.max(np.where(finite, values, -np.inf), axis=1)
-    span = maxs - mins
+    span = maximum - minimum
     current_position = np.divide(
-        last - mins,
+        last - minimum,
         span,
         out=np.full(rows, 0.5),
         where=np.isfinite(last) & np.isfinite(span) & (span > 1e-12),
     )
     current_position[counts == 0] = np.nan
 
-    drawdown_abs = np.zeros(rows, dtype=np.float64)
-    peak = np.full(rows, -np.inf)
-    for k in range(width):
-        xk = values[:, k]
-        valid = np.isfinite(xk)
-        peak = np.where(valid, np.maximum(peak, xk), peak)
-        drawdown_abs = np.where(valid, np.maximum(drawdown_abs, peak - xk), drawdown_abs)
-    max_drawdown = np.divide(
-        drawdown_abs,
-        span,
-        out=np.zeros(rows),
-        where=np.isfinite(span) & (span > 1e-12),
-    )
-    max_drawdown[counts == 0] = np.nan
+    current_to_mean_ratio = _safe_ratio(last, mean)
 
     recent_n = min(3, width)
-    recent = _nanmean_rows(values[:, -recent_n:])
-    long = mean
-    recent_long_ratio = _safe_ratio(recent, long)
     if width >= recent_n * 2:
+        recent = _nanmean_rows(values[:, -recent_n:])
         previous = _nanmean_rows(values[:, -(recent_n * 2) : -recent_n])
         recent_previous_ratio = _safe_ratio(recent, previous)
     else:
@@ -319,15 +284,14 @@ def _group_metrics(values: np.ndarray) -> dict[str, np.ndarray]:
         "mean": mean,
         "volatility": volatility,
         "slope": slope,
-        "acceleration": acceleration,
-        "momentum": momentum,
-        "rsi": rsi,
+        "minimum": minimum,
+        "maximum": maximum,
+        "nonzero_count": nonzero_count,
         "current_position": current_position,
-        "max_drawdown": max_drawdown,
-        "recent_long_ratio": recent_long_ratio,
+        "momentum": momentum,
+        "current_to_mean_ratio": current_to_mean_ratio,
         "recent_previous_ratio": recent_previous_ratio,
     }
-
 
 def _nanmean_rows(values: np.ndarray) -> np.ndarray:
     if values.shape[1] == 0:
