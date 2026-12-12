@@ -48,6 +48,23 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
         return "tenure"
     if any_(("days since", "months since", "time since", "recency", "since last")):
         return "recency"
+    if any_(
+        (
+            "date",
+            "date of birth",
+            "dob",
+            "expiry",
+            "expiration",
+            "timestamp",
+            "as of",
+            "asof",
+            "snapshot",
+            "reporting date",
+            "run date",
+            "extract date",
+        )
+    ):
+        return "date"
     if any_(("payment due", "due amount")):
         return "payment_due"
     if any_(("arrears", "past due", "overdue")):

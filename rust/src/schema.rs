@@ -81,6 +81,25 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     ) {
         return SemanticRole::Recency;
     }
+    if has_any(
+        &normalized,
+        &[
+            "date",
+            "date of birth",
+            "dob",
+            "expiry",
+            "expiration",
+            "timestamp",
+            "as of",
+            "asof",
+            "snapshot",
+            "reporting date",
+            "run date",
+            "extract date",
+        ],
+    ) {
+        return SemanticRole::Date;
+    }
     if has_any(&normalized, &["payment due", "due amount"]) {
         return SemanticRole::PaymentDue;
     }
@@ -137,9 +156,6 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     }
     if has_any(&normalized, &["term", "maturity"]) {
         return SemanticRole::Term;
-    }
-    if has_any(&normalized, &["date", "timestamp", "month", "year"]) && !is_numeric {
-        return SemanticRole::Date;
     }
     if !is_numeric || (2 < unique_count && unique_count <= 64) {
         return SemanticRole::Category;

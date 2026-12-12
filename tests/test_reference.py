@@ -36,6 +36,10 @@ def test_semantic_roles():
     assert infer_role("Months Since Account Opened", 100, True) == "tenure"
     assert infer_role("Number Payment Reversals L3M", 5, True) == "count"
     assert infer_role("Region Segment", 4, False) == "segment"
+    assert infer_role("Date of Last Payment", 1000, True) == "date"
+    assert infer_role("Date Account Opened", 1000, True) == "date"
+    assert infer_role("Expected Loan Expiry Date", 1000, True) == "date"
+    assert infer_role("Days Since Last Payment", 100, True) == "recency"
 
 
 def test_default_plan_creates_risk_ratios_and_controlled_crosses():
