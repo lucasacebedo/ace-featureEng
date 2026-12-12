@@ -33,7 +33,14 @@ class AutoConfig:
 
 
 def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
-    n = name.lower().replace("-", " ").replace("/", " ").replace("%", " ")
+    n = (
+        name.lower()
+        .replace("-", " ")
+        .replace("_", " ")
+        .replace("/", " ")
+        .replace("%", " ")
+        .replace(".", " ")
+    )
 
     def any_(words: tuple[str, ...]) -> bool:
         return any(w in n for w in words)
@@ -42,7 +49,7 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
         return "identifier"
     if any_(("segment", "region", "product type", "account type", "debt type", "purpose", "industry")):
         return "segment"
-    if any_(("flag", "indicator", "known", "confirmed", "yes no", "defaulted", "trace required")) or unique_count == 2:
+    if any_(("flag", "indicator", "known", "confirmed", "yes no", "defaulted", "trace required")):
         return "flag"
     if any_(("months on book", "months since account opened", "account age", "years at", "tenure")):
         return "tenure"
@@ -82,6 +89,14 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
         "# ",
     )):
         return "count"
+    if any_(("status", "delinquency", "missed payment", "worst")):
+        return "status"
+    if any_(("score", "grade", "rating")):
+        return "score"
+    if any_(("ltv", "ratio", "rate", "percent", "utilisation", "utilization")):
+        return "rate"
+    if any_(("term", "maturity")):
+        return "term"
     if any_(("payment", "repayment", "paid")):
         return "payment"
     if any_(("credit limit", "current limit", " limit", "facility")):
@@ -103,14 +118,8 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
         "asset",
     )):
         return "amount"
-    if any_(("status", "delinquency", "missed payment", "worst")):
-        return "status"
-    if any_(("ltv", "ratio", "rate", "percent", "utilisation", "utilization")):
-        return "rate"
-    if any_(("score", "grade", "rating")):
-        return "score"
-    if any_(("term", "maturity")):
-        return "term"
+    if unique_count == 2:
+        return "flag"
     if not is_numeric or 2 < unique_count <= 64:
         return "category"
     return "numeric"

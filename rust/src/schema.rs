@@ -9,7 +9,7 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
         .to_ascii_lowercase()
         .chars()
         .map(|character| match character {
-            '-' | '/' | '%' | '(' | ')' => ' ',
+            '-' | '_' | '/' | '%' | '(' | ')' | '.' => ' ',
             _ => character,
         })
         .collect::<String>();
@@ -53,8 +53,7 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
             "defaulted",
             "trace required",
         ],
-    ) || unique_count == 2
-    {
+    ) {
         return SemanticRole::Flag;
     }
     if has_any(
@@ -123,6 +122,31 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     ) {
         return SemanticRole::Count;
     }
+    if has_any(
+        &normalized,
+        &["status", "delinquency", "missed payment", "worst"],
+    ) {
+        return SemanticRole::Status;
+    }
+    if has_any(&normalized, &["score", "grade", "rating"]) {
+        return SemanticRole::Score;
+    }
+    if has_any(
+        &normalized,
+        &[
+            "ltv",
+            "ratio",
+            "rate",
+            "percent",
+            "utilisation",
+            "utilization",
+        ],
+    ) {
+        return SemanticRole::Rate;
+    }
+    if has_any(&normalized, &["term", "maturity"]) {
+        return SemanticRole::Term;
+    }
     if has_any(&normalized, &["payment", "repayment", "paid"]) {
         return SemanticRole::Payment;
     }
@@ -154,30 +178,8 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     ) {
         return SemanticRole::Amount;
     }
-    if has_any(
-        &normalized,
-        &["status", "delinquency", "missed payment", "worst"],
-    ) {
-        return SemanticRole::Status;
-    }
-    if has_any(
-        &normalized,
-        &[
-            "ltv",
-            "ratio",
-            "rate",
-            "percent",
-            "utilisation",
-            "utilization",
-        ],
-    ) {
-        return SemanticRole::Rate;
-    }
-    if has_any(&normalized, &["score", "grade", "rating"]) {
-        return SemanticRole::Score;
-    }
-    if has_any(&normalized, &["term", "maturity"]) {
-        return SemanticRole::Term;
+    if unique_count == 2 {
+        return SemanticRole::Flag;
     }
     if !is_numeric || (2 < unique_count && unique_count <= 64) {
         return SemanticRole::Category;
