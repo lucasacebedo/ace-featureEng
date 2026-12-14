@@ -146,10 +146,6 @@ maturin develop --release
 
 See `docs/PERFORMANCE_ARCHITECTURE.md`, `docs/TEMPORAL_ENGINE.md`, `docs/PLANNER.md`, and `docs/IMPLEMENTATION_STATUS.md` for the alpha contract.
 
-## Fábrica
-
-[`factory/`](factory/README.md) es una fábrica mínima en Rust: genera una librería Python implementada en Rust y entrena un modelo de riesgo crediticio con solicitantes sintéticos. El uso está en español en ese README.
-
 ## License
 
 MIT.

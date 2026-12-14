@@ -14,4 +14,3 @@ build/
 benchmarks/results/*.json
 !benchmarks/results/.gitkeep
 .audit/
-/out/
