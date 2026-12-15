@@ -1,4 +1,4 @@
-# Recover completed OpenML baseline without rerunning benchmarks
+# Recover completed OpenML optimization snapshot without rerunning benchmarks
 name: recover-openml-billion-summary
 
 permissions:
@@ -17,21 +17,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Download baseline summary
+      - name: Download optimization summary
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download 49667030719             --repo "${{ github.repository }}"             --name openml-billion-summary             --dir recovered
+          gh run download 49670303347             --repo "${{ github.repository }}"             --name openml-billion-summary             --dir recovered
           cat recovered/openml_billion_summary.json
-      - name: Publish baseline table
+      - name: Publish optimization table
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          python - <<'PY' > baseline-comment.md
+          python - <<'PY' > optimization-comment.md
           import json
           r=json.load(open("recovered/openml_billion_summary.json"))
-          print("## OpenML 1B x 500 baseline — recovered")
+          print("## OpenML 1B x 500 optimization snapshot — recovered")
           print()
           print(f"- Completed: **{r['datasets_completed']} / {r['target_datasets']}**")
           if r.get("median_full_kernel_seconds") is not None:
