@@ -24,7 +24,11 @@ class AutoConfig:
     @classmethod
     def resolve(cls, rows: int, cols: int) -> AutoConfig:
         scale = math.ceil(math.sqrt(max(cols, 1)))
-        max_features = min(768, max(128, 96 + 16 * scale))
+        breadth_floor = min(4_096, 2 * max(cols, 1))
+        max_features = min(
+            4_096,
+            max(128, 96 + 16 * scale, breadth_floor),
+        )
         beam_width = min(128, max(32, 24 + 4 * scale))
         min_cell_rows = min(250, max(10, math.ceil(rows * 0.0002)))
         support_cap = max(64, rows // max(1, min_cell_rows)) if rows else 64
@@ -166,10 +170,11 @@ def plan_feature_specs(
     for i, role in enumerate(roles):
         base = _clean(names[i])
         if role in {"amount", "balance", "arrears", "numeric"}:
-            priority = 5.0 if role != "numeric" else 3.2
+            priority = 5.0 if role != "numeric" else 4.5
             specs.append(dict(name=f"{base}_signed_log1p", family="shape", operator="signed_log1p", inputs=[i], depth=1, estimated_cardinality=uniques[i], output_kind="numeric", priority=priority))
         if role in amount_like | {"count", "status", "recency", "numeric"}:
-            specs.append(dict(name=f"{base}_missing", family="missingness", operator="missing_flag", inputs=[i], depth=1, estimated_cardinality=2, output_kind="flag", priority=4.0))
+            missing_priority = 2.5 if role == "numeric" else 4.0
+            specs.append(dict(name=f"{base}_missing", family="missingness", operator="missing_flag", inputs=[i], depth=1, estimated_cardinality=2, output_kind="flag", priority=missing_priority))
         if role in {"recency", "tenure"}:
             specs.append(dict(name=f"{base}_bucket", family="recency", operator="recency_bucket", inputs=[i], depth=1, estimated_cardinality=cfg.recency_bins, output_kind="category_code", priority=7.0))
         if role == "status":

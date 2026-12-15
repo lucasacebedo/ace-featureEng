@@ -68,25 +68,33 @@ jobs:
       - name: Install benchmark dependencies
         run: |
           python -m pip install --force-reinstall dist/*.whl
-          python -m pip install "openml>=0.15,<1" "pyarrow>=20,<21" "fsspec[http]>=2026.1" "requests>=2.32"
+          python -m pip install "pyarrow>=20,<21" "fsspec[http]>=2026.1" "requests>=2.32"
       - name: Run real OpenML billion-scale benchmark
         id: benchmark
         continue-on-error: true
         shell: bash
-        env:
-          OPENML_CACHE_DIR: ${{ runner.temp }}/openml-cache
         run: |
           set -o pipefail
           python benchmarks/openml_billion_suite.py \
             --dataset-id ${{ matrix.dataset_id }} \
             --columns 500 \
             --physical-rows 32768 \
+            --cardinality-profile-rows 2048 \
+            --cardinality-profile-columns 4096 \
             --fit-rows 12000 \
             --target-rows 1000000000 \
             --probe-rows 1000000 \
             --execute-if-estimated-under 10 \
             --output "openml_${{ matrix.dataset_id }}.json" \
             2>&1 | tee "openml_${{ matrix.dataset_id }}.log"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: openml-billion-result-${{ matrix.dataset_id }}
+          path: |
+            openml_${{ matrix.dataset_id }}.json
+            openml_${{ matrix.dataset_id }}.log
+          if-no-files-found: warn
       - name: Publish benchmark failure
         if: steps.benchmark.outcome == 'failure' && github.event_name == 'pull_request'
         shell: bash
@@ -102,17 +110,9 @@ jobs:
             echo '~~~'
           } > benchmark-failure.md
           gh pr comment "$PR" --body-file benchmark-failure.md
-      - name: Enforce benchmark result
+      - name: Enforce dataset completion
         if: steps.benchmark.outcome == 'failure'
         run: exit 1
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: openml-billion-${{ matrix.dataset_id }}
-          path: |
-            openml_${{ matrix.dataset_id }}.json
-            openml_${{ matrix.dataset_id }}.log
-          if-no-files-found: warn
 
   aggregate:
     needs: benchmark
@@ -121,7 +121,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8.0.1
         with:
-          pattern: openml-billion-*
+          pattern: openml-billion-result-*
           path: collected
           merge-multiple: true
       - name: Aggregate suite
@@ -129,39 +129,66 @@ jobs:
         run: |
           python - <<'PY'
           import glob, json, pathlib, statistics
+
+          baseline_dvps = {
+              1038: 600_217_885.0,
+              40927: 1_058_010_696.0,
+              40996: 828_410_761.0,
+              41081: 678_785_156.0,
+              554: 817_010_129.0,
+          }
           files=sorted(glob.glob('collected/openml_*.json'))
           rows=[]
           for file in files:
               r=json.loads(pathlib.Path(file).read_text())
               full=r['full_graph']['kernel']
               selected=r['selected_graph']
+              dataset_id=int(r['source']['dataset_id'])
+              dvps=float(full['derived_values_per_second'])
               rows.append({
-                  'dataset_id': r['source']['dataset_id'],
+                  'dataset_id': dataset_id,
                   'name': r['source']['name'],
-                  'source_rows': r['source']['source_rows'],
-                  'source_columns': r['source']['source_columns'],
-                  'cardinality_median': r['source']['cardinality_median'],
-                  'cardinality_p90': r['source']['cardinality_p90'],
-                  'full_generated': r['full_graph']['generated_features'],
-                  'full_kernel_seconds': full['estimated_target_seconds'],
-                  'full_derived_values_per_second': full['derived_values_per_second'],
-                  'zero_copy_ratio': full['zero_copy_ratio'],
-                  'selected_auc': selected['auc'],
-                  'selected_generated': selected['generated_features'],
-                  'selected_kernel_seconds': selected['kernel']['estimated_target_seconds'],
-                  'selected_materialized_seconds': selected['materialized']['estimated_target_seconds'],
+                  'source_rows': int(r['source']['source_rows']),
+                  'source_columns': int(r['source']['source_columns']),
+                  'cardinality_median': float(r['source']['cardinality_median']),
+                  'cardinality_p90': float(r['source']['cardinality_p90']),
+                  'high_cardinality_selection': bool(r['source'].get('high_cardinality_selection')),
+                  'full_generated': int(r['full_graph']['generated_features']),
+                  'full_active_generated': int(full.get('active_generated_features', full['generated_features'])),
+                  'constant_folded': int(full.get('constant_folded_features', 0)),
+                  'full_kernel_seconds': float(full['estimated_target_seconds']),
+                  'full_derived_values_per_second': dvps,
+                  'throughput_speedup_vs_baseline': dvps / baseline_dvps[dataset_id],
+                  'best_strategy': full.get('best_strategy', 'feature_parallel'),
+                  'required_inputs': int(full['required_input_columns']),
+                  'zero_copy_ratio': float(full['zero_copy_ratio']),
+                  'selected_auc': float(selected['auc']),
+                  'selected_generated': int(selected['generated_features']),
+                  'selected_kernel_seconds': float(selected['kernel']['estimated_target_seconds']),
+                  'selected_materialized_seconds': float(selected['materialized']['estimated_target_seconds']),
               })
+
+          full_seconds=[r['full_kernel_seconds'] for r in rows]
+          materialized=[r['selected_materialized_seconds'] for r in rows]
+          speedups=[r['throughput_speedup_vs_baseline'] for r in rows]
           result={
               'datasets_completed': len(rows),
               'target_datasets': 5,
               'rows': rows,
-              'median_full_kernel_seconds': statistics.median([r['full_kernel_seconds'] for r in rows]) if rows else None,
-              'worst_full_kernel_seconds': max([r['full_kernel_seconds'] for r in rows]) if rows else None,
-              'median_selected_materialized_seconds': statistics.median([r['selected_materialized_seconds'] for r in rows]) if rows else None,
+              'median_full_kernel_seconds': statistics.median(full_seconds) if rows else None,
+              'worst_full_kernel_seconds': max(full_seconds) if rows else None,
+              'median_selected_materialized_seconds': statistics.median(materialized) if rows else None,
+              'median_throughput_speedup_vs_baseline': statistics.median(speedups) if rows else None,
+              'datasets_full_graph_under_10s': sum(r['full_kernel_seconds'] <= 10.0 for r in rows),
+              'datasets_auc_above_random': sum(r['selected_auc'] > 0.505 for r in rows),
               'all_zero_copy': bool(rows) and all(r['zero_copy_ratio'] >= 0.999 for r in rows),
           }
           pathlib.Path('openml_billion_summary.json').write_text(json.dumps(result, indent=2))
           print(json.dumps(result, indent=2))
+          if len(rows) != 5:
+              raise SystemExit(f"Incomplete suite: {len(rows)}/5 datasets")
+          if not result['all_zero_copy']:
+              raise SystemExit("Zero-copy gate failed on at least one dataset")
           PY
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -177,26 +204,29 @@ jobs:
           python - <<'PY' > suite-comment.md
           import json
           r=json.load(open('openml_billion_summary.json'))
-          print('## OpenML multi-dataset 1B x 500 suite')
+          print('## OpenML high-cardinality 1B x 500 optimization loop')
           print()
-          print(f"Completed: **{r['datasets_completed']} / {r['target_datasets']}**")
-          if r['median_full_kernel_seconds'] is not None:
-              print(f"Median full-derived-graph kernel estimate: **{r['median_full_kernel_seconds']:.2f}s**")
-              print(f"Worst full-derived-graph kernel estimate: **{r['worst_full_kernel_seconds']:.2f}s**")
-              print(f"Median selected materialized estimate: **{r['median_selected_materialized_seconds']:.2f}s**")
-              print(f"All datasets zero-copy: **{r['all_zero_copy']}**")
+          print(f"- Completed: **{r['datasets_completed']} / {r['target_datasets']}**")
+          print(f"- Median full-candidate kernel estimate: **{r['median_full_kernel_seconds']:.2f}s**")
+          print(f"- Worst full-candidate kernel estimate: **{r['worst_full_kernel_seconds']:.2f}s**")
+          print(f"- Median throughput improvement vs first baseline: **{r['median_throughput_speedup_vs_baseline']:.2f}x**")
+          print(f"- Full graph <=10s: **{r['datasets_full_graph_under_10s']} / 5**")
+          print(f"- Selected AUC >0.505: **{r['datasets_auc_above_random']} / 5**")
+          print(f"- All zero-copy: **{r['all_zero_copy']}**")
           print()
-          print('| OpenML | Dataset | Source shape | Cardinality med/p90 | Full derived | Full kernel 1B | Derived values/s | Selected AUC | Selected materialized 1B |')
-          print('|---:|---|---:|---:|---:|---:|---:|---:|---:|')
+          print('| OpenML | Dataset | Card med/p90 | Full/active | Folded | Strategy | Inputs | Full 1B | Derived/s | vs baseline | AUC | Selected materialized |')
+          print('|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|')
           for row in r['rows']:
               print(
                   f"| {row['dataset_id']} | {row['name']} | "
-                  f"{row['source_rows']:,} x {row['source_columns']:,} | "
                   f"{row['cardinality_median']:.0f}/{row['cardinality_p90']:.0f} | "
-                  f"{row['full_generated']} | {row['full_kernel_seconds']:.2f}s | "
+                  f"{row['full_generated']}/{row['full_active_generated']} | "
+                  f"{row['constant_folded']} | {row['best_strategy']} | "
+                  f"{row['required_inputs']} | {row['full_kernel_seconds']:.2f}s | "
                   f"{row['full_derived_values_per_second']:,.0f} | "
+                  f"{row['throughput_speedup_vs_baseline']:.2f}x | "
                   f"{row['selected_auc']:.4f} | {row['selected_materialized_seconds']:.2f}s |"
               )
           PY
+          cat suite-comment.md
           gh pr comment "$PR" --body-file suite-comment.md
-          test "$(python -c "import json; r=json.load(open('openml_billion_summary.json')); print('1' if r['datasets_completed']==r['target_datasets'] else '0')")" = "1"

@@ -63,7 +63,7 @@ pub fn plan(
                 estimated_cardinality: unique_counts[index],
                 output_kind: OutputKind::Numeric,
                 priority: if role == SemanticRole::Numeric {
-                    3.2
+                    4.5
                 } else {
                     5.0
                 },
@@ -88,7 +88,11 @@ pub fn plan(
                 depth: 1,
                 estimated_cardinality: 2,
                 output_kind: OutputKind::Flag,
-                priority: 4.0,
+                priority: if role == SemanticRole::Numeric {
+                    2.5
+                } else {
+                    4.0
+                },
             });
         }
         if matches!(role, SemanticRole::Recency | SemanticRole::Tenure) {
@@ -200,4 +204,30 @@ pub fn plan(
     });
     candidates.truncate(cfg.max_features);
     candidates
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_numeric_plan_never_loses_primary_shape_transforms_to_missing_flags() {
+        let names = (0..500).map(|i| format!("x{i}")).collect::<Vec<_>>();
+        let roles = vec![SemanticRole::Numeric; 500];
+        let uniques = vec![256usize; 500];
+        let config = AutoConfig::resolve(12_000, 500);
+        let specs = plan(&names, &roles, &uniques, &config);
+        let shape_count = specs
+            .iter()
+            .filter(|spec| spec.operator == Operator::SignedLog1p)
+            .count();
+        let missing_count = specs
+            .iter()
+            .filter(|spec| spec.operator == Operator::MissingFlag)
+            .count();
+        assert_eq!(shape_count, 500);
+        assert_eq!(missing_count, 500);
+        assert!(specs.iter().take(500).all(|spec| spec.operator == Operator::SignedLog1p));
+    }
 }

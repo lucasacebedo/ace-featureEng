@@ -101,6 +101,31 @@ impl ColumnView<'_> {
         !matches!(self, Self::Owned(_))
     }
 
+    fn contains_missing(&self) -> bool {
+        match self {
+            Self::F64(values) => {
+                values.null_count() > 0
+                    || values.values().iter().any(|value| !value.is_finite())
+            }
+            Self::F32(values) => {
+                values.null_count() > 0
+                    || values.values().iter().any(|value| !value.is_finite())
+            }
+            Self::I64(values) => values.null_count() > 0,
+            Self::I32(values) => values.null_count() > 0,
+            Self::I16(values) => values.null_count() > 0,
+            Self::I8(values) => values.null_count() > 0,
+            Self::U64(values) => values.null_count() > 0,
+            Self::U32(values) => values.null_count() > 0,
+            Self::U16(values) => values.null_count() > 0,
+            Self::U8(values) => values.null_count() > 0,
+            Self::Bool(values) => values.null_count() > 0,
+            Self::Utf8(values) => values.null_count() > 0,
+            Self::LargeUtf8(values) => values.null_count() > 0,
+            Self::Owned(values) => values.iter().any(|value| !value.is_finite()),
+        }
+    }
+
     fn dense_f64(&self) -> Option<&[f64]> {
         match self {
             Self::F64(values) if values.null_count() == 0 => Some(values.values().as_ref()),
@@ -184,6 +209,30 @@ pub struct ScaleProbe {
 }
 
 #[derive(Debug, Serialize)]
+pub struct KernelProbe {
+    pub strategy: String,
+    pub batch_rows: usize,
+    pub processed_rows: u64,
+    pub elapsed_seconds: f64,
+    pub rows_per_second: f64,
+}
+
+#[derive(Clone, Copy)]
+enum KernelStrategy {
+    FeatureParallel,
+    FusedByInput,
+}
+
+impl KernelStrategy {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::FeatureParallel => "feature_parallel",
+            Self::FusedByInput => "fused_by_input",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct ArrowKernelBenchmark {
     pub physical_rows: u64,
     pub physical_columns: usize,
@@ -194,19 +243,23 @@ pub struct ArrowKernelBenchmark {
     pub zero_copy_required_columns: usize,
     pub zero_copy_ratio: f64,
     pub generated_features: usize,
+    pub active_generated_features: usize,
+    pub constant_folded_features: usize,
     pub logical_derived_values: u64,
     pub avoided_output_bytes: u64,
     pub best_batch_rows: usize,
+    pub best_strategy: String,
     pub probe_rows: u64,
     pub probe_seconds: f64,
     pub rows_per_second: f64,
     pub derived_values_per_second: f64,
+    pub active_derived_values_per_second: f64,
     pub effective_target_cells_per_second: f64,
     pub estimated_target_seconds: f64,
     pub measured_target_seconds: Option<f64>,
     pub measured_target_rows_per_second: Option<f64>,
     pub checksum: f64,
-    pub probes: Vec<ScaleProbe>,
+    pub probes: Vec<KernelProbe>,
 }
 
 #[derive(Debug, Serialize)]
@@ -696,6 +749,7 @@ fn kernel_checksum_ordered_batch(
     specs: &[FeatureSpec],
     groups: &[TemporalGroupSpec],
     selected_temporal: &[usize],
+    strategy: KernelStrategy,
 ) -> Result<f64, String> {
     let columns = required_column_views(batch, batch.num_columns(), required)?;
     let value_at = |column: usize, row: usize| {
@@ -704,7 +758,14 @@ fn kernel_checksum_ordered_batch(
             .and_then(Option::as_ref)
             .map_or(f64::NAN, |values| values.value(row))
     };
-    let regular = cpu::checksum_accessor(batch.num_rows(), specs, &value_at);
+    let regular = match strategy {
+        KernelStrategy::FeatureParallel => {
+            cpu::checksum_accessor(batch.num_rows(), specs, &value_at)
+        }
+        KernelStrategy::FusedByInput => {
+            cpu::checksum_accessor_fused(batch.num_rows(), specs, &value_at)
+        }
+    };
     let temporal = temporal::checksum_accessor(
         batch.num_rows(),
         groups,
@@ -722,6 +783,7 @@ fn replay_kernel_batches(
     selected_temporal: &[usize],
     target_rows: u64,
     batch_rows: usize,
+    strategy: KernelStrategy,
 ) -> Result<(f64, u64, f64), String> {
     if batches.is_empty() || target_rows == 0 {
         return Ok((0.0, 0, 0.0));
@@ -750,6 +812,7 @@ fn replay_kernel_batches(
                     specs,
                     groups,
                     selected_temporal,
+                    strategy,
                 )?;
                 processed += take as u64;
                 offset += take;
@@ -865,6 +928,54 @@ fn scan_all_columns(batches: &[RecordBatch], target_rows: u64) -> Result<(f64, u
     ))
 }
 
+fn fold_constant_specs(
+    batches: &[RecordBatch],
+    specs: &[FeatureSpec],
+) -> Result<(Vec<FeatureSpec>, usize), String> {
+    let mut missing_by_input = std::collections::HashMap::<usize, bool>::new();
+    for spec in specs {
+        if spec.operator != Operator::MissingFlag || spec.inputs.len() != 1 {
+            continue;
+        }
+        let input = spec.inputs[0];
+        if missing_by_input.contains_key(&input) {
+            continue;
+        }
+        let mut has_missing = false;
+        for batch in batches {
+            let array = batch
+                .columns()
+                .get(input)
+                .ok_or_else(|| format!("Feature input index {input} is out of bounds"))?;
+            if column_view(array)?.contains_missing() {
+                has_missing = true;
+                break;
+            }
+        }
+        missing_by_input.insert(input, has_missing);
+    }
+
+    let mut folded = 0usize;
+    let active = specs
+        .iter()
+        .filter_map(|spec| {
+            let constant_zero = spec.operator == Operator::MissingFlag
+                && spec.inputs.len() == 1
+                && !missing_by_input
+                    .get(&spec.inputs[0])
+                    .copied()
+                    .unwrap_or(true);
+            if constant_zero {
+                folded += 1;
+                None
+            } else {
+                Some(spec.clone())
+            }
+        })
+        .collect();
+    Ok((active, folded))
+}
+
 pub fn benchmark_arrow_kernel(
     table: PyTable,
     recipe_json: &str,
@@ -899,7 +1010,9 @@ pub fn benchmark_arrow_kernel(
         .map(|batch| batch.num_rows() as u64)
         .sum();
     let physical_columns = expected_names.len();
-    let required = required_inputs(&specs, &groups);
+    let (active_specs, constant_folded_features) =
+        fold_constant_specs(&ordered_batches, &specs).map_err(PyRuntimeError::new_err)?;
+    let required = required_inputs(&active_specs, &groups);
     let zero_copy_required_columns = required
         .iter()
         .filter(|&&index| {
@@ -916,6 +1029,7 @@ pub fn benchmark_arrow_kernel(
         zero_copy_required_columns as f64 / required.len() as f64
     };
     let generated_features = specs.len() + selected_temporal.len();
+    let active_generated_features = active_specs.len() + selected_temporal.len();
     if generated_features == 0 {
         return Err(PyValueError::new_err(
             "Arrow kernel benchmark requires at least one generated feature",
@@ -932,42 +1046,51 @@ pub fn benchmark_arrow_kernel(
         .unwrap_or(1)
         .max(1);
     let candidates = [2_048usize, 8_192, 32_768, 65_536, 131_072, 262_144];
+    let strategies = [
+        KernelStrategy::FeatureParallel,
+        KernelStrategy::FusedByInput,
+    ];
     let mut probes = Vec::new();
     let mut best_batch_rows = max_batch.clamp(1, 32_768);
+    let mut best_strategy = KernelStrategy::FeatureParallel;
     let mut best_rows_per_second = 0.0_f64;
     let mut best_seconds = f64::INFINITY;
     let mut checksum = 0.0_f64;
 
-    for candidate in candidates {
-        let batch_rows = candidate.min(max_batch).max(1);
-        if probes
-            .iter()
-            .any(|probe: &ScaleProbe| probe.batch_rows == batch_rows)
-        {
-            continue;
-        }
-        let (seconds, processed, local_checksum) = replay_kernel_batches(
-            &ordered_batches,
-            &required,
-            &specs,
-            &groups,
-            &selected_temporal,
-            probe_target,
-            batch_rows,
-        )
-        .map_err(PyRuntimeError::new_err)?;
-        checksum += local_checksum;
-        let rate = processed as f64 / seconds;
-        probes.push(ScaleProbe {
-            batch_rows,
-            processed_rows: processed,
-            elapsed_seconds: seconds,
-            rows_per_second: rate,
-        });
-        if rate > best_rows_per_second {
-            best_rows_per_second = rate;
-            best_batch_rows = batch_rows;
-            best_seconds = seconds;
+    for strategy in strategies {
+        for candidate in candidates {
+            let batch_rows = candidate.min(max_batch).max(1);
+            if probes.iter().any(|probe: &KernelProbe| {
+                probe.batch_rows == batch_rows && probe.strategy == strategy.as_str()
+            }) {
+                continue;
+            }
+            let (seconds, processed, local_checksum) = replay_kernel_batches(
+                &ordered_batches,
+                &required,
+                &active_specs,
+                &groups,
+                &selected_temporal,
+                probe_target,
+                batch_rows,
+                strategy,
+            )
+            .map_err(PyRuntimeError::new_err)?;
+            checksum += local_checksum;
+            let rate = processed as f64 / seconds;
+            probes.push(KernelProbe {
+                strategy: strategy.as_str().to_string(),
+                batch_rows,
+                processed_rows: processed,
+                elapsed_seconds: seconds,
+                rows_per_second: rate,
+            });
+            if rate > best_rows_per_second {
+                best_rows_per_second = rate;
+                best_batch_rows = batch_rows;
+                best_strategy = strategy;
+                best_seconds = seconds;
+            }
         }
     }
 
@@ -987,11 +1110,12 @@ pub fn benchmark_arrow_kernel(
         let (seconds, processed, local_checksum) = replay_kernel_batches(
             &ordered_batches,
             &required,
-            &specs,
+            &active_specs,
             &groups,
             &selected_temporal,
             target_rows,
             best_batch_rows,
+            best_strategy,
         )
         .map_err(PyRuntimeError::new_err)?;
         checksum += local_checksum;
@@ -1017,13 +1141,18 @@ pub fn benchmark_arrow_kernel(
         zero_copy_required_columns,
         zero_copy_ratio,
         generated_features,
+        active_generated_features,
+        constant_folded_features,
         logical_derived_values,
         avoided_output_bytes,
         best_batch_rows,
+        best_strategy: best_strategy.as_str().to_string(),
         probe_rows: probe_target,
         probe_seconds: best_seconds,
         rows_per_second: best_rows_per_second,
         derived_values_per_second: best_rows_per_second * generated_features as f64,
+        active_derived_values_per_second:
+            best_rows_per_second * active_generated_features as f64,
         effective_target_cells_per_second: best_rows_per_second * target_columns as f64,
         estimated_target_seconds,
         measured_target_seconds,

@@ -27,7 +27,7 @@ from typing import Any
 
 import fsspec
 import numpy as np
-import openml
+import requests
 import pandas as pd
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -49,14 +49,25 @@ DEFAULT_DATASETS = {
 }
 
 
-def _parquet_url(dataset: Any) -> str:
-    for name in ("parquet_url", "_parquet_url"):
-        value = getattr(dataset, name, None)
-        if value:
-            return str(value)
-    raise RuntimeError(
-        f"OpenML dataset {dataset.dataset_id} does not expose a Parquet URL"
+def _openml_metadata(dataset_id: int) -> dict[str, Any]:
+    response = requests.get(
+        f"https://www.openml.org/api/v1/json/data/{int(dataset_id)}",
+        timeout=30,
     )
+    response.raise_for_status()
+    payload = response.json()
+    description = payload.get("data_set_description", {})
+    if not description:
+        raise RuntimeError(
+            f"OpenML {dataset_id} returned no data_set_description"
+        )
+    parquet_url = description.get("parquet_url")
+    target = description.get("default_target_attribute")
+    if not parquet_url or not target:
+        raise RuntimeError(
+            f"OpenML {dataset_id} metadata lacks parquet_url or target"
+        )
+    return description
 
 
 def _numeric_feature_names(schema: pa.Schema, target: str) -> list[str]:
@@ -85,10 +96,12 @@ def _read_projected_replay_block(
     dataset_id: int,
     columns: int,
     physical_rows: int,
+    cardinality_profile_rows: int,
+    cardinality_profile_columns: int,
 ) -> tuple[pa.Table, np.ndarray, dict[str, Any]]:
-    dataset = openml.datasets.get_dataset(dataset_id, download_data=False)
-    target = str(dataset.default_target_attribute)
-    url = _parquet_url(dataset)
+    metadata = _openml_metadata(dataset_id)
+    target = str(metadata["default_target_attribute"])
+    url = str(metadata["parquet_url"])
 
     # HTTPFile implements seek/range reads. Parquet projection means only the
     # footer plus selected column chunks are fetched; the complete source is
@@ -108,7 +121,45 @@ def _read_projected_replay_block(
                 f"OpenML {dataset_id} has only {len(numeric)} usable input columns; "
                 f"{columns} required"
             )
-        selected = numeric[:columns]
+
+        # Profile a bounded real slice and deliberately select the highest-
+        # cardinality 500 variables. This makes "high cardinality" a measured
+        # benchmark condition instead of an assumption about column order.
+        profile_width = min(
+            len(numeric),
+            max(columns, int(cardinality_profile_columns)),
+        )
+        profile_names = numeric[:profile_width]
+        profile_iterator = parquet.iter_batches(
+            batch_size=max(256, int(cardinality_profile_rows)),
+            columns=profile_names,
+            use_threads=True,
+        )
+        try:
+            profile_batch = next(profile_iterator)
+        except StopIteration as exc:
+            raise RuntimeError(
+                f"OpenML {dataset_id} produced no rows for cardinality profiling"
+            ) from exc
+        profile_batch = profile_batch.slice(
+            0,
+            min(len(profile_batch), max(1, int(cardinality_profile_rows))),
+        )
+        profile_cardinality = {
+            name: int(
+                pc.count_distinct(profile_batch.column(index)).as_py() or 0
+            )
+            for index, name in enumerate(profile_names)
+        }
+        profile_order = {name: index for index, name in enumerate(profile_names)}
+        selected = sorted(
+            profile_names,
+            key=lambda name: (
+                -profile_cardinality[name],
+                profile_order[name],
+            ),
+        )[:columns]
+
         target_names = [name.strip() for name in target.split(",") if name.strip()]
         target_name = next((name for name in target_names if name in schema_names), None)
         if target_name is None:
@@ -143,8 +194,11 @@ def _read_projected_replay_block(
 
         cardinality_sample = table.slice(0, min(len(table), 8192))
         cardinalities = [
-            int(pc.count_distinct(cardinality_sample.column(index)).as_py() or 0)
-            for index in range(cardinality_sample.num_columns)
+            profile_cardinality.get(
+                name,
+                int(pc.count_distinct(cardinality_sample.column(index)).as_py() or 0),
+            )
+            for index, name in enumerate(selected)
         ]
         finite_cardinality = [value for value in cardinalities if value > 0]
         source_rows = int(parquet.metadata.num_rows)
@@ -152,13 +206,15 @@ def _read_projected_replay_block(
 
     source = {
         "dataset_id": dataset_id,
-        "name": str(getattr(dataset, "name", DEFAULT_DATASETS.get(dataset_id, dataset_id))),
+        "name": str(metadata.get("name", DEFAULT_DATASETS.get(dataset_id, dataset_id))),
         "parquet_url": url,
         "source_rows": source_rows,
         "source_columns": source_columns,
         "replay_rows": rows,
         "projected_columns": len(selected),
-        "cardinality_sample_rows": len(cardinality_sample),
+        "cardinality_sample_rows": len(profile_batch),
+        "cardinality_profile_columns": len(profile_names),
+        "high_cardinality_selection": True,
         "cardinality_min": min(finite_cardinality) if finite_cardinality else 0,
         "cardinality_median": float(np.median(finite_cardinality)) if finite_cardinality else 0.0,
         "cardinality_p90": float(np.quantile(finite_cardinality, 0.90)) if finite_cardinality else 0.0,
@@ -244,6 +300,8 @@ def benchmark_dataset(args: argparse.Namespace) -> dict[str, Any]:
         args.dataset_id,
         args.columns,
         args.physical_rows,
+        args.cardinality_profile_rows,
+        args.cardinality_profile_columns,
     )
     mask, y, binary_classes = _binary_target(y_raw)
     binary_table = table.filter(pa.array(mask))
@@ -264,7 +322,7 @@ def benchmark_dataset(args: argparse.Namespace) -> dict[str, Any]:
     t0 = time.perf_counter()
     full = _build_full_graph(frame, args.seed)
     full_fit_seconds = time.perf_counter() - t0
-    full_kernel = full.benchmark_kernel_arrow(
+    full_kernel = full.benchmark_candidate_kernel_arrow(
         table,
         target_rows=args.target_rows,
         target_columns=args.columns,
@@ -311,9 +369,13 @@ def benchmark_dataset(args: argparse.Namespace) -> dict[str, Any]:
         },
         "full_graph": {
             "fit_seconds": full_fit_seconds,
-            "generated_features": len(full.generated_feature_names_),
+            "selected_generated_features": len(full.generated_feature_names_),
+            "generated_features": len(full.candidate_generated_feature_names_),
             "feature_families": sorted(
-                set(full.feature_plan().get("family", pd.Series(dtype=str)).astype(str))
+                {
+                    str(spec.get("family", ""))
+                    for spec in full.candidate_feature_specs_
+                }
             ),
             "kernel": full_kernel,
         },
@@ -332,6 +394,8 @@ def main() -> int:
     parser.add_argument("--dataset-id", type=int, required=True)
     parser.add_argument("--columns", type=int, default=500)
     parser.add_argument("--physical-rows", type=int, default=32768)
+    parser.add_argument("--cardinality-profile-rows", type=int, default=2048)
+    parser.add_argument("--cardinality-profile-columns", type=int, default=1024)
     parser.add_argument("--fit-rows", type=int, default=12000)
     parser.add_argument("--target-rows", type=int, default=1_000_000_000)
     parser.add_argument("--probe-rows", type=int, default=1_000_000)
@@ -356,6 +420,10 @@ def main() -> int:
         "full_generated": result["full_graph"]["generated_features"],
         "full_kernel_estimated_seconds": result["full_graph"]["kernel"]["estimated_target_seconds"],
         "full_kernel_derived_values_per_second": result["full_graph"]["kernel"]["derived_values_per_second"],
+        "full_kernel_active_derived_values_per_second": result["full_graph"]["kernel"].get("active_derived_values_per_second"),
+        "full_kernel_strategy": result["full_graph"]["kernel"].get("best_strategy"),
+        "full_active_generated": result["full_graph"]["kernel"].get("active_generated_features"),
+        "full_constant_folded": result["full_graph"]["kernel"].get("constant_folded_features"),
         "selected_auc": result["selected_graph"]["auc"],
         "selected_generated": result["selected_graph"]["generated_features"],
         "selected_kernel_estimated_seconds": result["selected_graph"]["kernel"]["estimated_target_seconds"],

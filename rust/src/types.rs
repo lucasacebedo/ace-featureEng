@@ -156,7 +156,13 @@ pub struct AutoConfig {
 impl AutoConfig {
     pub fn resolve(rows: usize, cols: usize) -> Self {
         let scale = (cols.max(1) as f64).sqrt().ceil() as usize;
-        let max_features = (96 + 16 * scale).clamp(128, 768);
+        // Generic wide tables need enough planning breadth to give every
+        // variable at least its primary unary transform before secondary
+        // diagnostics such as missingness consume the candidate budget.
+        let breadth_floor = cols.saturating_mul(2).min(4_096);
+        let max_features = (96 + 16 * scale)
+            .max(breadth_floor)
+            .clamp(128, 4_096);
         let beam_width = (24 + 4 * scale).clamp(32, 128);
         let min_cell_rows = ((rows as f64 * 0.0002).ceil() as usize).clamp(10, 250);
         let support_cap = if rows == 0 {
@@ -177,5 +183,18 @@ impl AutoConfig {
             status_bins: 6,
             gpu_min_cells: 20_000_000,
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_tables_budget_primary_transforms_for_every_column() {
+        let config = AutoConfig::resolve(12_000, 500);
+        assert!(config.max_features >= 1_000);
+        assert!(config.max_features <= 4_096);
     }
 }

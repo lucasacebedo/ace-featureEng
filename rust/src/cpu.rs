@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
@@ -419,6 +420,129 @@ where
         .sum()
 }
 
+pub fn checksum_accessor_fused<F>(
+    rows: usize,
+    specs: &[FeatureSpec],
+    value_at: F,
+) -> f64
+where
+    F: Fn(usize, usize) -> f64 + Sync,
+{
+    if rows == 0 || specs.is_empty() {
+        return 0.0;
+    }
+
+    let mut grouped: HashMap<Vec<usize>, Vec<(usize, &FeatureSpec)>> = HashMap::new();
+    for (feature_index, spec) in specs.iter().enumerate() {
+        grouped
+            .entry(spec.inputs.clone())
+            .or_default()
+            .push((feature_index, spec));
+    }
+    let groups = grouped.into_iter().collect::<Vec<_>>();
+
+    groups
+        .into_par_iter()
+        .map(|(inputs, members)| {
+            let mut checksum = 0.0_f64;
+            match inputs.as_slice() {
+                [input] => {
+                    for row in 0..rows {
+                        let value = value_at(*input, row);
+                        for (feature_index, spec) in &members {
+                            let derived = match spec.operator {
+                                Operator::Identity => value,
+                                Operator::SignedLog1p => signed_log1p_fast(value),
+                                Operator::PositiveFlag => {
+                                    f64::from(value.is_finite() && value > 0.0)
+                                }
+                                Operator::MissingFlag => f64::from(!value.is_finite()),
+                                Operator::RecencyBucket => bucket(value, 8) as f64,
+                                Operator::SeverityBucket => {
+                                    if value.is_finite() {
+                                        value.max(0.0).floor().min(5.0)
+                                    } else {
+                                        6.0
+                                    }
+                                }
+                                _ => compute(spec, |_| value),
+                            };
+                            if derived.is_finite() {
+                                checksum += derived * 1.0e-18 * (*feature_index as f64 + 1.0);
+                            }
+                        }
+                    }
+                }
+                [left, right] => {
+                    for row in 0..rows {
+                        let left_value = value_at(*left, row);
+                        let right_value = value_at(*right, row);
+                        for (feature_index, spec) in &members {
+                            let derived = match spec.operator {
+                                Operator::SafeRatio => {
+                                    if left_value.is_finite()
+                                        && right_value.is_finite()
+                                        && right_value.abs() > EPS
+                                    {
+                                        left_value / right_value
+                                    } else {
+                                        f64::NAN
+                                    }
+                                }
+                                Operator::Difference => left_value - right_value,
+                                Operator::Product => left_value * right_value,
+                                Operator::FirstPaymentDefault => {
+                                    if left_value.is_finite() && right_value.is_finite() {
+                                        f64::from(
+                                            left_value > 0.0
+                                                && (right_value - 1.0).abs() <= EPS,
+                                        )
+                                    } else {
+                                        f64::NAN
+                                    }
+                                }
+                                _ => compute(spec, |column| {
+                                    if column == *left {
+                                        left_value
+                                    } else if column == *right {
+                                        right_value
+                                    } else {
+                                        f64::NAN
+                                    }
+                                }),
+                            };
+                            if derived.is_finite() {
+                                checksum += derived * 1.0e-18 * (*feature_index as f64 + 1.0);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let mut values = vec![0.0_f64; inputs.len()];
+                    for row in 0..rows {
+                        for (position, input) in inputs.iter().copied().enumerate() {
+                            values[position] = value_at(input, row);
+                        }
+                        for (feature_index, spec) in &members {
+                            let derived = compute(spec, |column| {
+                                inputs
+                                    .iter()
+                                    .position(|candidate| *candidate == column)
+                                    .and_then(|position| values.get(position).copied())
+                                    .unwrap_or(f64::NAN)
+                            });
+                            if derived.is_finite() {
+                                checksum += derived * 1.0e-18 * (*feature_index as f64 + 1.0);
+                            }
+                        }
+                    }
+                }
+            }
+            std::hint::black_box(checksum)
+        })
+        .sum()
+}
+
 #[allow(dead_code)]
 pub fn transform_columns(
     columns: &[Vec<f64>],
@@ -486,6 +610,37 @@ mod tests {
         let checksum = checksum_accessor(3, &specs, |column, row| columns[column][row]);
         assert!(checksum.is_finite());
         assert_ne!(checksum, 0.0);
+    }
+
+    #[test]
+    fn fused_checksum_matches_feature_parallel_checksum() {
+        let specs = vec![
+            ratio_spec(),
+            FeatureSpec {
+                name: "log".into(),
+                family: "shape".into(),
+                operator: Operator::SignedLog1p,
+                inputs: vec![0],
+                depth: 1,
+                estimated_cardinality: 4,
+                output_kind: OutputKind::Numeric,
+                priority: 1.0,
+            },
+            FeatureSpec {
+                name: "positive".into(),
+                family: "flags".into(),
+                operator: Operator::PositiveFlag,
+                inputs: vec![0],
+                depth: 1,
+                estimated_cardinality: 2,
+                output_kind: OutputKind::Flag,
+                priority: 1.0,
+            },
+        ];
+        let columns = [vec![10.0, 9.0, 0.0], vec![2.0, 3.0, 1.0]];
+        let parallel = checksum_accessor(3, &specs, |column, row| columns[column][row]);
+        let fused = checksum_accessor_fused(3, &specs, |column, row| columns[column][row]);
+        assert!((parallel - fused).abs() <= 1.0e-24);
     }
 
     #[test]
