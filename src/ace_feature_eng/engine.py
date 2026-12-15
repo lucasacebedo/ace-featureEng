@@ -601,6 +601,23 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                     selected_order = [ranked_full[0]]
                 elif discovered_names:
                     selected_order = [0]
+
+            # Preserve one evidenced temporal representative when temporal
+            # history exists. This is family coverage, not budget filling:
+            # the candidate must have survived OOF quality ranking.
+            regular_count_for_selection = len(specs)
+            has_temporal_selected = any(
+                index >= regular_count_for_selection for index in selected_order
+            )
+            if all_temporal_names and not has_temporal_selected:
+                temporal_ranked = [
+                    item.index
+                    for item in quality
+                    if item.index >= regular_count_for_selection
+                ]
+                if temporal_ranked and len(selected_order) < final_cap:
+                    selected_order.append(temporal_ranked[0])
+
             selected_order = list(dict.fromkeys(selected_order))[:final_cap]
         else:
             discovered_names = [str(spec["name"]) for spec in specs] + all_temporal_names
