@@ -934,4 +934,24 @@ mod tests {
         assert!(values[1].is_nan());
         assert_eq!(values[2], 3.0);
     }
+
+    #[test]
+    fn numeric_column_view_borrows_without_copy() {
+        let a: ArrayRef = Arc::new(Float64Array::from(vec![Some(1.5), None, Some(3.5)]));
+        let view = column_view(&a).unwrap();
+        assert!(view.is_zero_copy());
+        assert_eq!(view.value(0), 1.5);
+        assert!(view.value(1).is_nan());
+        assert_eq!(view.value(2), 3.5);
+    }
+
+    #[test]
+    fn utf8_column_view_hashes_without_staging_copy() {
+        let a: ArrayRef = Arc::new(StringArray::from(vec![Some("a"), None, Some("b")]));
+        let view = column_view(&a).unwrap();
+        assert!(view.is_zero_copy());
+        assert!(view.value(0).is_finite());
+        assert!(view.value(1).is_nan());
+        assert_ne!(view.value(0), view.value(2));
+    }
 }
