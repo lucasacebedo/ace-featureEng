@@ -233,9 +233,6 @@ def test_transform_encodes_once_when_full_numeric_matrix_fits_budget(monkeypatch
         random_state=7,
     )
     engineer.fit(X, y)
-    # Tighten only transform memory after fit so this test isolates the
-    # chunked-encoding path rather than discovery-budget admission.
-    engineer.max_memory_mb = 0.15
 
     calls = {"count": 0}
     original = _reference._matrix_only
@@ -267,6 +264,9 @@ def test_transform_falls_back_to_chunk_encoding_under_tight_memory(monkeypatch):
         random_state=7,
     )
     engineer.fit(X, y)
+    # Tighten only transform memory after fit so this test isolates the
+    # chunked encoder instead of failing discovery-budget admission.
+    engineer.max_memory_mb = 0.15
 
     calls = {"count": 0}
     original = _reference._matrix_only
