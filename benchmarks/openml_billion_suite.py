@@ -45,7 +45,7 @@ DEFAULT_DATASETS = {
     40996: "Fashion-MNIST",
     40927: "CIFAR_10",
     41081: "SVHN",
-    41083: "Olivetti_Faces",
+    1038: "gina_agnostic",
 }
 
 

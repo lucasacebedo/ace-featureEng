@@ -53,8 +53,8 @@ jobs:
             label: cifar10
           - dataset_id: 41081
             label: svhn
-          - dataset_id: 41083
-            label: olivetti_faces
+          - dataset_id: 1038
+            label: gina_agnostic
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
