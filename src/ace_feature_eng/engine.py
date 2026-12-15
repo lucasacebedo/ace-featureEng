@@ -907,6 +907,43 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         recipe = self._native_payload()
         return _native.transform_arrow(table, recipe)
 
+    def benchmark_scale_arrow(
+        self,
+        table: Any,
+        *,
+        target_rows: int = 1_000_000_000,
+        target_columns: int = 500,
+        probe_rows: int = 1_000_000,
+        execute_if_estimated_under: float = 10.0,
+    ) -> dict[str, Any]:
+        """Calibrate and optionally execute a logical billion-row Arrow benchmark.
+
+        The input Arrow buffers are reused without materializing the target-size
+        dataset. Rust autotunes record-batch size on a bounded probe,
+        extrapolates target latency, and only executes the full logical target
+        when the estimate is below execute_if_estimated_under.
+        """
+        if _native is None or not hasattr(_native, "benchmark_arrow_scale"):
+            raise RuntimeError(
+                "Billion-scale Arrow benchmarking requires the compiled "
+                "ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        result = json.loads(
+            _native.benchmark_arrow_scale(
+                table,
+                recipe,
+                int(target_rows),
+                int(target_columns),
+                int(probe_rows),
+                float(execute_if_estimated_under),
+            )
+        )
+        result["backend"] = "rust-arrow-zero-copy"
+        result["target_shape"] = [int(target_rows), int(target_columns)]
+        result["materialized_target"] = False
+        return result
+
     def parquet_info(self, path: str) -> dict[str, Any]:
         """Read only Parquet metadata; no feature columns are decoded."""
         if _native is None or not hasattr(_native, "parquet_info"):

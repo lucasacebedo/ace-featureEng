@@ -153,6 +153,40 @@ pub struct ParquetCalibration {
     pub file_bytes: u64,
 }
 
+#[derive(Debug, Serialize)]
+pub struct ScaleProbe {
+    pub batch_rows: usize,
+    pub processed_rows: u64,
+    pub elapsed_seconds: f64,
+    pub rows_per_second: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ArrowScaleBenchmark {
+    pub physical_rows: u64,
+    pub physical_columns: usize,
+    pub target_rows: u64,
+    pub target_columns: usize,
+    pub target_cells: u64,
+    pub required_input_columns: usize,
+    pub zero_copy_required_columns: usize,
+    pub zero_copy_ratio: f64,
+    pub generated_features: usize,
+    pub best_batch_rows: usize,
+    pub probe_rows: u64,
+    pub probe_seconds: f64,
+    pub rows_per_second: f64,
+    pub effective_target_cells_per_second: f64,
+    pub estimated_target_seconds: f64,
+    pub theoretical_raw_input_bytes: u64,
+    pub projected_required_input_bytes: u64,
+    pub avoided_input_bytes: u64,
+    pub measured_target_seconds: Option<f64>,
+    pub measured_target_rows_per_second: Option<f64>,
+    pub checksum: f64,
+    pub probes: Vec<ScaleProbe>,
+}
+
 #[inline]
 fn stable_code(value: &str) -> f64 {
     let mut hash = FNV_OFFSET;
@@ -503,6 +537,218 @@ pub fn calibrate_parquet(path: &str, recipe_json: &str, sample_rows: usize) -> P
         sample_rows: sampled,
         sample_seconds: elapsed,
         file_bytes,
+    })
+    .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+
+fn replay_batches(
+    batches: &[RecordBatch],
+    specs: &[FeatureSpec],
+    groups: &[TemporalGroupSpec],
+    selected_temporal: &[usize],
+    generated_names: &[String],
+    keep_original: bool,
+    target_rows: u64,
+    batch_rows: usize,
+) -> Result<(f64, u64, f64), String> {
+    if batches.is_empty() || target_rows == 0 {
+        return Ok((0.0, 0, 0.0));
+    }
+    let started = Instant::now();
+    let mut processed = 0_u64;
+    let mut checksum = 0.0_f64;
+    while processed < target_rows {
+        for batch in batches {
+            if processed >= target_rows {
+                break;
+            }
+            let mut offset = 0usize;
+            while offset < batch.num_rows() && processed < target_rows {
+                let remaining = (target_rows - processed) as usize;
+                let take = batch_rows
+                    .min(batch.num_rows() - offset)
+                    .min(remaining);
+                if take == 0 {
+                    break;
+                }
+                let slice = batch.slice(offset, take);
+                let transformed = transform_ordered_batch(
+                    &slice,
+                    specs,
+                    groups,
+                    selected_temporal,
+                    generated_names,
+                    keep_original,
+                )?;
+                checksum += transformed.num_rows() as f64 * 1.0e-12
+                    + transformed.num_columns() as f64 * 1.0e-9;
+                std::hint::black_box(&transformed);
+                processed += take as u64;
+                offset += take;
+            }
+        }
+    }
+    Ok((started.elapsed().as_secs_f64().max(1.0e-9), processed, checksum))
+}
+
+pub fn benchmark_arrow_scale(
+    table: PyTable,
+    recipe_json: &str,
+    target_rows: u64,
+    target_columns: usize,
+    probe_rows: usize,
+    execute_if_estimated_under: f64,
+) -> PyResult<String> {
+    let RecipePayload {
+        expected_names,
+        specs,
+        groups,
+        selected_temporal,
+        generated_names,
+        keep_original,
+    } = parse_recipe(recipe_json)?;
+    let (batches, schema) = table.into_inner();
+    if batches.is_empty() {
+        return Err(PyValueError::new_err("Arrow benchmark requires at least one batch"));
+    }
+    let positions =
+        expected_positions(schema.as_ref(), &expected_names).map_err(PyValueError::new_err)?;
+    let ordered_batches = batches
+        .into_iter()
+        .map(|batch| batch.project(&positions).map_err(|error| error.to_string()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(PyRuntimeError::new_err)?;
+    let physical_rows: u64 = ordered_batches
+        .iter()
+        .map(|batch| batch.num_rows() as u64)
+        .sum();
+    let physical_columns = expected_names.len();
+    let required = required_inputs(&specs, &groups);
+    let zero_copy_required_columns = required
+        .iter()
+        .filter(|&&index| {
+            ordered_batches[0]
+                .columns()
+                .get(index)
+                .and_then(|array| column_view(array).ok())
+                .is_some_and(|view| view.is_zero_copy())
+        })
+        .count();
+    let zero_copy_ratio = if required.is_empty() {
+        1.0
+    } else {
+        zero_copy_required_columns as f64 / required.len() as f64
+    };
+
+    let probe_target = (probe_rows.max(1) as u64)
+        .min(target_rows.max(1))
+        .max(physical_rows.min(target_rows.max(1)));
+    let max_batch = ordered_batches
+        .iter()
+        .map(RecordBatch::num_rows)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let candidates = [2_048usize, 8_192, 32_768, 65_536, 131_072, 262_144];
+    let mut probes = Vec::new();
+    let mut best_batch_rows = max_batch.min(32_768).max(1);
+    let mut best_rows_per_second = 0.0_f64;
+    let mut best_seconds = f64::INFINITY;
+    let mut checksum = 0.0_f64;
+
+    for candidate in candidates {
+        let batch_rows = candidate.min(max_batch).max(1);
+        if probes.iter().any(|probe: &ScaleProbe| probe.batch_rows == batch_rows) {
+            continue;
+        }
+        let (seconds, processed, local_checksum) = replay_batches(
+            &ordered_batches,
+            &specs,
+            &groups,
+            &selected_temporal,
+            &generated_names,
+            keep_original,
+            probe_target,
+            batch_rows,
+        )
+        .map_err(PyRuntimeError::new_err)?;
+        checksum += local_checksum;
+        let rate = processed as f64 / seconds;
+        probes.push(ScaleProbe {
+            batch_rows,
+            processed_rows: processed,
+            elapsed_seconds: seconds,
+            rows_per_second: rate,
+        });
+        if rate > best_rows_per_second {
+            best_rows_per_second = rate;
+            best_batch_rows = batch_rows;
+            best_seconds = seconds;
+        }
+    }
+
+    if best_rows_per_second <= 0.0 {
+        return Err(PyRuntimeError::new_err("Arrow scale benchmark produced zero throughput"));
+    }
+    let estimated_target_seconds = target_rows as f64 / best_rows_per_second;
+    let mut measured_target_seconds = None;
+    let mut measured_target_rows_per_second = None;
+    if execute_if_estimated_under > 0.0
+        && estimated_target_seconds <= execute_if_estimated_under
+        && target_rows > probe_target
+    {
+        let (seconds, processed, local_checksum) = replay_batches(
+            &ordered_batches,
+            &specs,
+            &groups,
+            &selected_temporal,
+            &generated_names,
+            keep_original,
+            target_rows,
+            best_batch_rows,
+        )
+        .map_err(PyRuntimeError::new_err)?;
+        checksum += local_checksum;
+        measured_target_seconds = Some(seconds);
+        measured_target_rows_per_second = Some(processed as f64 / seconds);
+    }
+
+    let target_columns_u64 = u64::try_from(target_columns)
+        .map_err(|_| PyValueError::new_err("target_columns does not fit u64"))?;
+    let required_u64 = u64::try_from(required.len())
+        .map_err(|_| PyValueError::new_err("required column count does not fit u64"))?;
+    let target_cells = target_rows.saturating_mul(target_columns_u64);
+    let theoretical_raw_input_bytes = target_cells.saturating_mul(8);
+    let projected_required_input_bytes = target_rows
+        .saturating_mul(required_u64)
+        .saturating_mul(8);
+    let avoided_input_bytes = theoretical_raw_input_bytes
+        .saturating_sub(projected_required_input_bytes);
+
+    serde_json::to_string(&ArrowScaleBenchmark {
+        physical_rows,
+        physical_columns,
+        target_rows,
+        target_columns,
+        target_cells,
+        required_input_columns: required.len(),
+        zero_copy_required_columns,
+        zero_copy_ratio,
+        generated_features: generated_names.len(),
+        best_batch_rows,
+        probe_rows: probe_target,
+        probe_seconds: best_seconds,
+        rows_per_second: best_rows_per_second,
+        effective_target_cells_per_second: best_rows_per_second * target_columns as f64,
+        estimated_target_seconds,
+        theoretical_raw_input_bytes,
+        projected_required_input_bytes,
+        avoided_input_bytes,
+        measured_target_seconds,
+        measured_target_rows_per_second,
+        checksum,
+        probes,
     })
     .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }

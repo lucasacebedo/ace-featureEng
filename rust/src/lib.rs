@@ -128,6 +128,34 @@ fn transform_arrow<'py>(
     arrow_exec::transform_arrow(py, table, recipe_json)
 }
 
+
+#[pyfunction]
+#[pyo3(signature = (
+    table,
+    recipe_json,
+    target_rows = 1_000_000_000_u64,
+    target_columns = 500,
+    probe_rows = 1_000_000,
+    execute_if_estimated_under = 10.0
+))]
+fn benchmark_arrow_scale(
+    table: PyTable,
+    recipe_json: &str,
+    target_rows: u64,
+    target_columns: usize,
+    probe_rows: usize,
+    execute_if_estimated_under: f64,
+) -> PyResult<String> {
+    arrow_exec::benchmark_arrow_scale(
+        table,
+        recipe_json,
+        target_rows,
+        target_columns,
+        probe_rows,
+        execute_if_estimated_under,
+    )
+}
+
 #[pyfunction]
 fn parquet_info(path: &str) -> PyResult<String> {
     arrow_exec::parquet_info(path)
@@ -160,6 +188,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(transform_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_temporal_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_arrow, module)?)?;
+    module.add_function(wrap_pyfunction!(benchmark_arrow_scale, module)?)?;
     module.add_function(wrap_pyfunction!(parquet_info, module)?)?;
     module.add_function(wrap_pyfunction!(calibrate_parquet, module)?)?;
     module.add_function(wrap_pyfunction!(transform_parquet_to_file, module)?)?;

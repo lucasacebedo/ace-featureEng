@@ -1,0 +1,85 @@
+name: billion-scale-autosearch
+
+concurrency:
+  group: billion-scale-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "rust/src/**"
+      - "src/ace_feature_eng/**"
+      - "benchmarks/billion_scale_autosearch.py"
+      - ".github/workflows/billion-scale.yml"
+  workflow_dispatch:
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install -U pip maturin
+      - name: Build native wheel
+        run: maturin build --release --out dist --interpreter python
+      - name: Install benchmark dependencies
+        run: |
+          python -m pip install --force-reinstall dist/*.whl
+          python -m pip install "openml>=0.15,<1" "pyarrow>=20,<21"
+      - name: Run real-data 1B x 500 autosearch
+        shell: bash
+        run: |
+          set -o pipefail
+          python benchmarks/billion_scale_autosearch.py             --dataset-id 554             --columns 500             --target-rows 1000000000             --probe-rows 1000000             --target-seconds 10             --execute-if-estimated-under 10             --output benchmarks/results/billion_scale.json | tee billion-scale.log
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: billion-scale-autosearch
+          path: |
+            benchmarks/results/billion_scale.json
+            billion-scale.log
+          if-no-files-found: warn
+      - name: Comment benchmark
+        if: always() && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python - <<'PY' > billion-comment.md
+          import json, pathlib
+          path=pathlib.Path("benchmarks/results/billion_scale.json")
+          if not path.exists():
+              print("## Billion-scale benchmark\n\nBenchmark failed before producing results.")
+          else:
+              r=json.loads(path.read_text())
+              b=r["best"]
+              s=r["best_scale"]
+              print("## Billion-scale real-data autosearch")
+              print()
+              print(f"- Target: **{r['target']['rows']:,} x {r['target']['columns']}** = **{r['target']['cells']:,} cells**")
+              print(f"- Source: OpenML **{r['source']['openml_dataset_id']}**, real data")
+              print(f"- Best effort/max_features: **{b['effort']} / {b['max_features']}**")
+              print(f"- Validation AUC: **{b['auc']:.6f}**")
+              print(f"- Generated features: **{b['generated_features']}**")
+              print(f"- Required input columns: **{s['required_input_columns']} / {r['target']['columns']}**")
+              print(f"- Numeric zero-copy ratio: **{s['zero_copy_ratio']:.1%}**")
+              print(f"- Probe throughput: **{s['rows_per_second']:,.0f} rows/s**")
+              print(f"- Effective 500-col throughput: **{s['effective_target_cells_per_second']:,.0f} cells/s**")
+              print(f"- Estimated 1B runtime: **{s['estimated_target_seconds']:.2f}s**")
+              measured=s.get("measured_target_seconds")
+              print(f"- Measured 1B runtime: **{measured:.2f}s**" if measured is not None else "- Measured 1B runtime: not executed; estimate exceeded execution gate")
+              print(f"- Avoided logical input bytes by projection: **{s['avoided_input_bytes'] / 1e12:.3f} TB**")
+          PY
+          gh pr comment "$PR" --body-file billion-comment.md
