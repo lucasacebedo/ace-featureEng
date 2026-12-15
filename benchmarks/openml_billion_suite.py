@@ -17,6 +17,7 @@ The target is a reproducible engineering benchmark, not a leaderboard.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import platform
 import time
@@ -35,6 +36,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
+
 from ace_feature_eng import AceFeatureEngineer, __version__
 
 
@@ -61,13 +63,183 @@ def _openml_metadata(dataset_id: int) -> dict[str, Any]:
         raise RuntimeError(
             f"OpenML {dataset_id} returned no data_set_description"
         )
-    parquet_url = description.get("parquet_url")
     target = description.get("default_target_attribute")
-    if not parquet_url or not target:
+    if not target:
         raise RuntimeError(
-            f"OpenML {dataset_id} metadata lacks parquet_url or target"
+            f"OpenML {dataset_id} metadata lacks a default target"
+        )
+    if not description.get("parquet_url") and not description.get("url"):
+        raise RuntimeError(
+            f"OpenML {dataset_id} metadata exposes neither parquet_url nor data url"
         )
     return description
+
+
+def _openml_feature_metadata(dataset_id: int) -> list[dict[str, Any]]:
+    response = requests.get(
+        f"https://www.openml.org/api/v1/json/data/features/{int(dataset_id)}",
+        timeout=30,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    features = payload.get("data_features", {}).get("feature", [])
+    if isinstance(features, dict):
+        features = [features]
+    return [dict(feature) for feature in features]
+
+
+def _arff_numeric_value(token: str) -> float:
+    value = token.strip().strip("'\"")
+    if value in {"", "?"}:
+        return float("nan")
+    return float(value)
+
+
+def _read_arff_projected_replay_block(
+    dataset_id: int,
+    metadata: dict[str, Any],
+    columns: int,
+    physical_rows: int,
+) -> tuple[pa.Table, np.ndarray, dict[str, Any]]:
+    """Stream a bounded projected ARFF block without materializing the source.
+
+    This is the row-format fallback for OpenML datasets whose advertised
+    parquet_url is absent or not actually Parquet. Feature metadata chooses the
+    highest-cardinality numeric inputs before any data row is read.
+    """
+    target = str(metadata["default_target_attribute"])
+    features = _openml_feature_metadata(dataset_id)
+    if not features:
+        raise RuntimeError(f"OpenML {dataset_id} exposes no feature metadata")
+
+    target_names = {part.strip() for part in target.split(",") if part.strip()}
+    numeric: list[tuple[int, str, int]] = []
+    target_index: int | None = None
+    target_name: str | None = None
+    for feature in features:
+        name = str(feature.get("name", ""))
+        try:
+            index = int(feature.get("index"))
+        except (TypeError, ValueError):
+            continue
+        is_target = str(feature.get("is_target", "")).lower() == "true" or name in target_names
+        if is_target:
+            if target_index is None:
+                target_index = index
+                target_name = name
+            continue
+        data_type = str(feature.get("data_type", "")).lower()
+        if data_type not in {"numeric", "real", "integer"}:
+            continue
+        try:
+            distinct = int(float(feature.get("number_of_distinct_values") or 0))
+        except (TypeError, ValueError):
+            distinct = 0
+        numeric.append((index, name, distinct))
+
+    if target_index is None:
+        raise RuntimeError(f"OpenML {dataset_id} target {target!r} not found in feature metadata")
+    if len(numeric) < columns:
+        raise RuntimeError(
+            f"OpenML {dataset_id} has only {len(numeric)} numeric ARFF inputs; "
+            f"{columns} required"
+        )
+
+    numeric.sort(key=lambda item: (-item[2], item[0]))
+    selected_meta = numeric[:columns]
+    selected_indices = [item[0] for item in selected_meta]
+    selected_names = [item[1] for item in selected_meta]
+    selected_cardinality = [item[2] for item in selected_meta]
+    selected_position = {source: position for position, source in enumerate(selected_indices)}
+
+    data_url = str(metadata.get("url") or "")
+    if not data_url:
+        raise RuntimeError(
+            f"OpenML {dataset_id} needs ARFF fallback but metadata has no data url"
+        )
+
+    matrix = np.empty((physical_rows, columns), dtype=np.float64)
+    targets: list[str] = []
+    rows = 0
+    response = requests.get(data_url, stream=True, timeout=(30, 300))
+    response.raise_for_status()
+    response.raw.decode_content = True
+    in_data = False
+    for raw_line in response.iter_lines(decode_unicode=True):
+        if raw_line is None:
+            continue
+        line = str(raw_line).strip()
+        if not line or line.startswith("%"):
+            continue
+        if not in_data:
+            if line.lower().startswith("@data"):
+                in_data = True
+            continue
+        if rows >= physical_rows:
+            break
+
+        if line.startswith("{") and line.endswith("}"):
+            matrix[rows].fill(0.0)
+            target_value: str | None = None
+            body = line[1:-1].strip()
+            if body:
+                for item in next(csv.reader([body], skipinitialspace=True)):
+                    parts = item.strip().split(None, 1)
+                    if len(parts) != 2:
+                        continue
+                    source_index = int(parts[0])
+                    token = parts[1]
+                    output_index = selected_position.get(source_index)
+                    if output_index is not None:
+                        matrix[rows, output_index] = _arff_numeric_value(token)
+                    if source_index == target_index:
+                        target_value = token.strip().strip("'\"")
+            if target_value is None:
+                raise RuntimeError(
+                    f"OpenML {dataset_id} sparse ARFF row omitted target {target_name!r}"
+                )
+            targets.append(target_value)
+        else:
+            values = next(csv.reader([line], skipinitialspace=True))
+            if target_index >= len(values):
+                raise RuntimeError(
+                    f"OpenML {dataset_id} ARFF row has {len(values)} values; "
+                    f"target index is {target_index}"
+                )
+            for output_index, source_index in enumerate(selected_indices):
+                matrix[rows, output_index] = _arff_numeric_value(values[source_index])
+            targets.append(values[target_index].strip().strip("'\""))
+        rows += 1
+
+    if rows == 0:
+        raise RuntimeError(f"OpenML {dataset_id} ARFF stream produced no data rows")
+
+    matrix = np.ascontiguousarray(matrix[:rows])
+    table = pa.Table.from_arrays(
+        [pa.array(matrix[:, index], from_pandas=True) for index in range(columns)],
+        names=selected_names,
+    )
+    finite_cardinality = [value for value in selected_cardinality if value > 0]
+    source = {
+        "dataset_id": dataset_id,
+        "name": str(metadata.get("name", DEFAULT_DATASETS.get(dataset_id, dataset_id))),
+        "parquet_url": metadata.get("parquet_url"),
+        "data_url": data_url,
+        "source_rows": int(float(metadata.get("NumberOfInstances") or rows)),
+        "source_columns": len(features) - 1,
+        "replay_rows": rows,
+        "projected_columns": columns,
+        "cardinality_sample_rows": rows,
+        "cardinality_profile_columns": len(numeric),
+        "high_cardinality_selection": True,
+        "cardinality_min": min(finite_cardinality) if finite_cardinality else 0,
+        "cardinality_median": float(np.median(finite_cardinality)) if finite_cardinality else 0.0,
+        "cardinality_p90": float(np.quantile(finite_cardinality, 0.90)) if finite_cardinality else 0.0,
+        "cardinality_max": max(finite_cardinality) if finite_cardinality else 0,
+        "source_mode": "openml-arff-stream-projection",
+        "selected_columns": selected_names,
+    }
+    return table, np.asarray(targets, dtype=object), source
 
 
 def _numeric_feature_names(schema: pa.Schema, target: str) -> list[str]:
@@ -101,7 +273,14 @@ def _read_projected_replay_block(
 ) -> tuple[pa.Table, np.ndarray, dict[str, Any]]:
     metadata = _openml_metadata(dataset_id)
     target = str(metadata["default_target_attribute"])
-    url = str(metadata["parquet_url"])
+    url = str(metadata.get("parquet_url") or "")
+    if not url:
+        return _read_arff_projected_replay_block(
+            dataset_id,
+            metadata,
+            columns,
+            physical_rows,
+        )
 
     # HTTPFile implements seek/range reads. Parquet projection means only the
     # footer plus selected column chunks are fetched; the complete source is
@@ -112,6 +291,15 @@ def _read_projected_replay_block(
         block_size=8 * 1024 * 1024,
         cache_type="readahead",
     ) as handle:
+        magic = handle.read(4)
+        handle.seek(0)
+        if magic != b"PAR1":
+            return _read_arff_projected_replay_block(
+                dataset_id,
+                metadata,
+                columns,
+                physical_rows,
+            )
         parquet = pq.ParquetFile(handle)
         arrow_schema = parquet.schema_arrow
         schema_names = arrow_schema.names

@@ -77,7 +77,7 @@ jobs:
           result=json.load(open('calibration.json'))
           estimate=float(result['kernel']['estimated_target_seconds'])
           # Aim for 7.5s predicted per shard, leaving 25% headroom for the 10s gate.
-          shards=max(1, min(128, math.ceil(estimate / 7.5)))
+          shards=max(1, min(256, math.ceil(estimate / 7.5)))
           base=1_000_000_000 // shards
           remainder=1_000_000_000 % shards
           include=[
@@ -87,7 +87,6 @@ jobs:
           print('matrix='+json.dumps({'include': include}, separators=(',', ':')))
           print('shards='+str(shards))
           print('estimate='+str(estimate))
-          print(f'planned {shards} shards from {estimate:.2f}s single-runner estimate')
           PY
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -99,7 +98,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 128
+      max-parallel: 256
       matrix: ${{ fromJSON(needs.calibrate.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7.0.1

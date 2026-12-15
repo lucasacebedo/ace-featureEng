@@ -201,83 +201,44 @@ impl ColumnView<'_> {
         }
     }
 
-    fn checksum_unary(
-        &self,
-        rows: usize,
-        operator: Operator,
-        weight: f64,
-    ) -> Option<f64> {
+    fn checksum_unary(&self, rows: usize, operator: Operator, weight: f64) -> Option<f64> {
         match self {
-            Self::F64(values) if values.null_count() == 0 => unary_numeric_checksum(
-                values.values().as_ref(),
-                rows,
-                operator,
-                weight,
-                |value| value,
-            ),
-            Self::F32(values) if values.null_count() == 0 => unary_numeric_checksum(
-                values.values().as_ref(),
-                rows,
-                operator,
-                weight,
-                f64::from,
-            ),
-            Self::I64(values) if values.null_count() == 0 => unary_numeric_checksum(
-                values.values().as_ref(),
-                rows,
-                operator,
-                weight,
-                |value| value as f64,
-            ),
-            Self::I32(values) if values.null_count() == 0 => unary_numeric_checksum(
-                values.values().as_ref(),
-                rows,
-                operator,
-                weight,
-                f64::from,
-            ),
-            Self::I16(values) if values.null_count() == 0 => unary_numeric_checksum(
-                values.values().as_ref(),
-                rows,
-                operator,
-                weight,
-                f64::from,
-            ),
-            Self::I8(values) if values.null_count() == 0 => unary_numeric_checksum(
-                values.values().as_ref(),
-                rows,
-                operator,
-                weight,
-                f64::from,
-            ),
-            Self::U64(values) if values.null_count() == 0 => unary_numeric_checksum(
-                values.values().as_ref(),
-                rows,
-                operator,
-                weight,
-                |value| value as f64,
-            ),
-            Self::U32(values) if values.null_count() == 0 => unary_numeric_checksum(
-                values.values().as_ref(),
-                rows,
-                operator,
-                weight,
-                f64::from,
-            ),
-            Self::U16(values) if values.null_count() == 0 => unary_numeric_checksum(
-                values.values().as_ref(),
-                rows,
-                operator,
-                weight,
-                f64::from,
-            ),
-            Self::U8(values) if values.null_count() == 0 => unary_numeric_checksum(
-                values.values().as_ref(),
-                rows,
-                operator,
-                weight,
-                f64::from,
-            ),
+            Self::F64(values) if values.null_count() == 0 => {
+                unary_numeric_checksum(values.values().as_ref(), rows, operator, weight, |value| {
+                    value
+                })
+            }
+            Self::F32(values) if values.null_count() == 0 => {
+                unary_numeric_checksum(values.values().as_ref(), rows, operator, weight, f64::from)
+            }
+            Self::I64(values) if values.null_count() == 0 => {
+                unary_numeric_checksum(values.values().as_ref(), rows, operator, weight, |value| {
+                    value as f64
+                })
+            }
+            Self::I32(values) if values.null_count() == 0 => {
+                unary_numeric_checksum(values.values().as_ref(), rows, operator, weight, f64::from)
+            }
+            Self::I16(values) if values.null_count() == 0 => {
+                unary_numeric_checksum(values.values().as_ref(), rows, operator, weight, f64::from)
+            }
+            Self::I8(values) if values.null_count() == 0 => {
+                unary_numeric_checksum(values.values().as_ref(), rows, operator, weight, f64::from)
+            }
+            Self::U64(values) if values.null_count() == 0 => {
+                unary_numeric_checksum(values.values().as_ref(), rows, operator, weight, |value| {
+                    value as f64
+                })
+            }
+            Self::U32(values) if values.null_count() == 0 => {
+                unary_numeric_checksum(values.values().as_ref(), rows, operator, weight, f64::from)
+            }
+            Self::U16(values) if values.null_count() == 0 => {
+                unary_numeric_checksum(values.values().as_ref(), rows, operator, weight, f64::from)
+            }
+            Self::U8(values) if values.null_count() == 0 => {
+                unary_numeric_checksum(values.values().as_ref(), rows, operator, weight, f64::from)
+            }
             _ => None,
         }
     }
@@ -292,8 +253,7 @@ impl ColumnView<'_> {
                 values.null_count() > 0 || values.values().iter().any(|value| !value.is_finite())
             }
             Self::F32(values) => {
-                values.null_count() > 0
-                    || values.values().iter().any(|value| !value.is_finite())
+                values.null_count() > 0 || values.values().iter().any(|value| !value.is_finite())
             }
             Self::I64(values) => values.null_count() > 0,
             Self::I32(values) => values.null_count() > 0,
@@ -987,7 +947,8 @@ fn kernel_checksum_ordered_batch(
         }
         KernelStrategy::UnaryDirect => checksum_unary_direct(&columns, batch.num_rows(), specs),
     };
-    let temporal = temporal::checksum_accessor(batch.num_rows(), groups, selected_temporal, value_at);
+    let temporal =
+        temporal::checksum_accessor(batch.num_rows(), groups, selected_temporal, value_at);
     Ok(std::hint::black_box(regular + temporal))
 }
 
@@ -1068,9 +1029,7 @@ fn replay_batches(
             let mut offset = 0usize;
             while offset < batch.num_rows() && processed < target_rows {
                 let remaining = (target_rows - processed) as usize;
-                let take = batch_rows
-                    .min(batch.num_rows() - offset)
-                    .min(remaining);
+                let take = batch_rows.min(batch.num_rows() - offset).min(remaining);
                 if take == 0 {
                     break;
                 }
@@ -1737,6 +1696,77 @@ mod tests {
         assert_eq!(view.value(0), 1.5);
         assert!(view.value(1).is_nan());
         assert_eq!(view.value(2), 3.5);
+    }
+
+    #[test]
+    fn unary_direct_matches_generic_kernel() {
+        let batch = RecordBatch::try_from_iter(vec![
+            (
+                "u8",
+                Arc::new(UInt8Array::from(vec![0_u8, 1, 2, 10, 255])) as ArrayRef,
+            ),
+            (
+                "f64",
+                Arc::new(Float64Array::from(vec![-3.0, -1.0, 0.0, 2.0, 8.0]))
+                    as ArrayRef,
+            ),
+        ])
+        .unwrap();
+        let specs = vec![
+            FeatureSpec {
+                name: "u8_log".into(),
+                family: "shape".into(),
+                operator: Operator::SignedLog1p,
+                inputs: vec![0],
+                depth: 1,
+                estimated_cardinality: 256,
+                output_kind: crate::types::OutputKind::Numeric,
+                priority: 1.0,
+            },
+            FeatureSpec {
+                name: "f64_log".into(),
+                family: "shape".into(),
+                operator: Operator::SignedLog1p,
+                inputs: vec![1],
+                depth: 1,
+                estimated_cardinality: 5,
+                output_kind: crate::types::OutputKind::Numeric,
+                priority: 1.0,
+            },
+            FeatureSpec {
+                name: "f64_positive".into(),
+                family: "flags".into(),
+                operator: Operator::PositiveFlag,
+                inputs: vec![1],
+                depth: 1,
+                estimated_cardinality: 2,
+                output_kind: crate::types::OutputKind::Flag,
+                priority: 1.0,
+            },
+        ];
+        let required = required_inputs(&specs, &[]);
+        let program = cpu::compile_checksum_program(&specs);
+        let generic = kernel_checksum_ordered_batch(
+            &batch,
+            &required,
+            &specs,
+            &[],
+            &[],
+            KernelStrategy::FeatureParallel,
+            &program,
+        )
+        .unwrap();
+        let direct = kernel_checksum_ordered_batch(
+            &batch,
+            &required,
+            &specs,
+            &[],
+            &[],
+            KernelStrategy::UnaryDirect,
+            &program,
+        )
+        .unwrap();
+        assert!((generic - direct).abs() <= 1.0e-24);
     }
 
     #[test]
