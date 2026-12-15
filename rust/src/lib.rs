@@ -3,12 +3,13 @@ mod cardinality;
 mod cpu;
 mod gpu;
 mod grammar;
+mod reservoir;
 mod schema;
 mod state;
 mod temporal;
 mod types;
 
-use numpy::{IntoPyArray, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3_arrow::{PyRecordBatchReader, PyTable};
@@ -101,6 +102,95 @@ fn feature_stats_cpu(
         py.detach(|| state::summarize_features(data, rows, cols, &specs))
     };
     serde_json::to_string(&summary).map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (x, capacity = 16384, row_offset = 0, seed = 20261215))]
+fn priority_reservoir_cpu<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray2<'py, f64>,
+    capacity: usize,
+    row_offset: u64,
+    seed: u64,
+) -> PyResult<(
+    Bound<'py, PyArray1<u64>>,
+    Bound<'py, PyArray2<f32>>,
+)> {
+    let shape = x.shape();
+    let rows = shape[0];
+    let cols = shape[1];
+    let view = x.as_array();
+    let result = if let Some(data) = view.as_slice() {
+        reservoir::from_matrix(data, rows, cols, capacity, row_offset, seed)
+    } else {
+        let owned = view.as_standard_layout().into_owned();
+        let data = owned
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
+        py.detach(|| reservoir::from_matrix(data, rows, cols, capacity, row_offset, seed))
+    };
+    let values = numpy::ndarray::Array2::from_shape_vec(
+        (result.priorities.len(), result.columns),
+        result.values,
+    )
+    .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    Ok((
+        result.priorities.into_pyarray(py),
+        values.into_pyarray(py),
+    ))
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    left_priorities,
+    left_values,
+    right_priorities,
+    right_values,
+    capacity = 16384
+))]
+fn merge_priority_reservoir<'py>(
+    py: Python<'py>,
+    left_priorities: PyReadonlyArray1<'py, u64>,
+    left_values: PyReadonlyArray2<'py, f32>,
+    right_priorities: PyReadonlyArray1<'py, u64>,
+    right_values: PyReadonlyArray2<'py, f32>,
+    capacity: usize,
+) -> PyResult<(
+    Bound<'py, PyArray1<u64>>,
+    Bound<'py, PyArray2<f32>>,
+)> {
+    let left_shape = left_values.shape();
+    let right_shape = right_values.shape();
+    if left_shape[1] != right_shape[1] {
+        return Err(PyValueError::new_err(
+            "reservoir value matrices must have the same column count",
+        ));
+    }
+    let columns = left_shape[1];
+    let left_owned = left_values.as_array().as_standard_layout().into_owned();
+    let right_owned = right_values.as_array().as_standard_layout().into_owned();
+    let result = reservoir::merge(
+        left_priorities.as_slice()?,
+        left_owned
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("left reservoir is not contiguous"))?,
+        right_priorities.as_slice()?,
+        right_owned
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("right reservoir is not contiguous"))?,
+        columns,
+        capacity,
+    )
+    .map_err(PyValueError::new_err)?;
+    let values = numpy::ndarray::Array2::from_shape_vec(
+        (result.priorities.len(), result.columns),
+        result.values,
+    )
+    .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    Ok((
+        result.priorities.into_pyarray(py),
+        values.into_pyarray(py),
+    ))
 }
 
 #[pyfunction]
@@ -231,6 +321,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(plan_feature_specs, module)?)?;
     module.add_function(wrap_pyfunction!(sufficient_stats_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(feature_stats_cpu, module)?)?;
+    module.add_function(wrap_pyfunction!(priority_reservoir_cpu, module)?)?;
+    module.add_function(wrap_pyfunction!(merge_priority_reservoir, module)?)?;
     module.add_function(wrap_pyfunction!(transform_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_temporal_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_arrow, module)?)?;

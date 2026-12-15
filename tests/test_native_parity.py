@@ -270,3 +270,36 @@ def test_arrow_stream_feature_state_matches_two_batch_materialization():
     assert summary["missing"] == 0
     assert summary["sum"] == pytest.approx(10.0)
     assert summary["sum_sq"] == pytest.approx(38.0)
+
+
+def test_priority_reservoir_merge_matches_full_scan():
+    rng = np.random.default_rng(20261215)
+    x = np.ascontiguousarray(rng.normal(size=(1000, 5)), dtype=np.float64)
+    full_p, full_x = native().priority_reservoir_cpu(
+        x,
+        64,
+        0,
+        11,
+    )
+    left_p, left_x = native().priority_reservoir_cpu(
+        x[:500],
+        64,
+        0,
+        11,
+    )
+    right_p, right_x = native().priority_reservoir_cpu(
+        x[500:],
+        64,
+        500,
+        11,
+    )
+    merged_p, merged_x = native().merge_priority_reservoir(
+        left_p,
+        left_x,
+        right_p,
+        right_x,
+        64,
+    )
+    np.testing.assert_array_equal(np.asarray(merged_p), np.asarray(full_p))
+    np.testing.assert_allclose(np.asarray(merged_x), np.asarray(full_x), rtol=0, atol=0)
+    assert np.asarray(full_x).shape == (64, 5)
