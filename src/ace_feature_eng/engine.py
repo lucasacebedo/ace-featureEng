@@ -765,7 +765,13 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
 
     def _enforce_transform_budget(
         self, rows: int, *, streaming: bool = False
-    ) -> None:
+    ) -> bool:
+        """Return whether the caller should force bounded-memory execution.
+
+        max_wait_seconds is a planning target, not a reason to fail work
+        that has a safe chunked path. Memory is a hard safety boundary only
+        when the requested materialized output itself cannot fit.
+        """
         estimate = self.estimate_transform(rows)
         too_slow = (
             self.effort == "auto"
@@ -777,17 +783,35 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             and self.max_memory_mb is not None
             and float(estimate["estimated_peak_mb"]) > self.max_memory_mb
         )
-        if too_slow or too_large:
-            from .budget import ComputationBudgetExceeded
 
-            mode = "streaming" if streaming else "in-memory"
-            raise ComputationBudgetExceeded(
-                f"Selected {mode} transform is estimated at "
-                f"{estimate['estimated_seconds']:.2f}s and "
-                f"{estimate['estimated_peak_mb']:.1f}MB peak for {rows:,} rows. "
-                "Refit with effort='fast' or fewer max_features, increase "
-                "max_wait_seconds/max_memory_mb, or call estimate_transform() first."
+        if too_slow:
+            warnings.warn(
+                "Selected transform is estimated at "
+                f"{estimate['estimated_seconds']:.2f}s for {rows:,} rows, above "
+                f"the {self.max_wait_seconds:.2f}s planning target; proceeding "
+                "with bounded-memory execution instead of failing.",
+                RuntimeWarning,
+                stacklevel=3,
             )
+
+        if too_large:
+            output_mb = float(estimate["estimated_output_mb"])
+            if self.max_memory_mb is not None and output_mb > self.max_memory_mb:
+                from .budget import ComputationBudgetExceeded
+
+                raise ComputationBudgetExceeded(
+                    "The requested materialized output alone is estimated at "
+                    f"{output_mb:.1f}MB, above max_memory_mb={self.max_memory_mb:.1f}. "
+                    "Use Arrow streaming/feature-state or file output so results "
+                    "do not have to exist as one in-memory dataframe."
+                )
+            warnings.warn(
+                "In-memory peak exceeds the configured budget; switching "
+                "automatically to bounded-memory chunk execution.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+        return bool(too_slow or too_large)
 
     @staticmethod
     def _as_fast_category(values: pd.Series) -> pd.Categorical:
@@ -818,23 +842,32 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         if missing:
             raise ValueError(f"Missing columns at transform: {missing[:5]}")
         frame = frame.loc[:, self.feature_names_in_]
-        self._enforce_transform_budget(len(frame))
 
         generated_width = len(self.generated_feature_names_)
         generated = np.empty((len(frame), generated_width), dtype=np.float64)
         encode_seconds = 0.0
         execute_seconds = 0.0
+        input_matrix_bytes = len(frame) * len(frame.columns) * 8
+        output_matrix_bytes = len(frame) * max(generated_width, 1) * 8
+        force_chunked = self._enforce_transform_budget(len(frame))
+
         bytes_per_row = max(8 * len(frame.columns), 8)
+        if self.max_memory_mb is None:
+            chunk_target_bytes = 64 * 1024**2
+        else:
+            configured_bytes = int(self.max_memory_mb * 1024**2)
+            remaining = max(
+                256 * bytes_per_row,
+                configured_bytes - output_matrix_bytes,
+            )
+            chunk_target_bytes = min(64 * 1024**2, remaining)
         chunk_rows = int(
             np.clip(
-                (64 * 1024**2) // bytes_per_row,
-                2_048,
+                chunk_target_bytes // bytes_per_row,
+                256,
                 131_072,
             )
         )
-
-        input_matrix_bytes = len(frame) * len(frame.columns) * 8
-        output_matrix_bytes = len(frame) * max(generated_width, 1) * 8
         if self.max_memory_mb is None:
             full_encode_budget = 256 * 1024**2
         else:
@@ -844,7 +877,8 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 max(0, configured_bytes - output_matrix_bytes),
             )
         encode_once = (
-            input_matrix_bytes <= full_encode_budget
+            not force_chunked
+            and input_matrix_bytes <= full_encode_budget
             and input_matrix_bytes > 0
         )
 
@@ -901,6 +935,7 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             "rows": int(len(frame)),
             "chunks": int((len(frame) + chunk_rows - 1) // chunk_rows) if len(frame) else 0,
             "encode_once": bool(encode_once),
+            "bounded_memory_fallback": bool(force_chunked),
             "input_matrix_mb": float(input_matrix_bytes / (1024**2)),
         }
         return result if self.output == "pandas" else result.to_numpy()
@@ -997,6 +1032,20 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             )
         recipe = self._native_payload()
         return json.loads(_native.feature_stats_arrow(table, recipe))
+    def feature_stats_arrow_stream(self, reader: Any) -> dict[str, Any]:
+        """Reduce an Arrow C stream directly into ACE State.
+
+        The reader is consumed batch-by-batch through __arrow_c_stream__.
+        No Table or full dataframe is constructed, so source scanners can
+        stream database/lakehouse/object-store batches directly into Rust.
+        """
+        if _native is None or not hasattr(_native, "feature_stats_arrow_stream"):
+            raise RuntimeError(
+                "Arrow stream feature-state execution requires the compiled "
+                "ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        return json.loads(_native.feature_stats_arrow_stream(reader, recipe))
 
     @staticmethod
     def merge_sufficient_states(

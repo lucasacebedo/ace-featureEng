@@ -233,3 +233,40 @@ def test_arrow_feature_state_matches_materialized_stats_without_output_table():
     assert summary["missing"] == 0
     assert summary["sum"] == pytest.approx(10.0)
     assert summary["sum_sq"] == pytest.approx(38.0)
+
+
+def test_arrow_stream_feature_state_matches_two_batch_materialization():
+    pa = pytest.importorskip("pyarrow")
+    batch1 = pa.record_batch(
+        [
+            pa.array([10.0, 9.0], type=pa.float64()),
+            pa.array([2.0, 3.0], type=pa.float64()),
+        ],
+        names=["a", "b"],
+    )
+    batch2 = pa.record_batch(
+        [
+            pa.array([8.0], type=pa.float64()),
+            pa.array([4.0], type=pa.float64()),
+        ],
+        names=["a", "b"],
+    )
+    reader = pa.RecordBatchReader.from_batches(batch1.schema, [batch1, batch2])
+    recipe = {
+        "expected_names": ["a", "b"],
+        "specs": _ratio_spec(),
+        "groups": [],
+        "selected_temporal": [],
+        "generated_names": ["ratio"],
+        "keep_original": False,
+    }
+    state = json.loads(
+        native().feature_stats_arrow_stream(reader, json.dumps(recipe))
+    )
+    assert state["rows"] == 3
+    assert state["columns"] == 1
+    summary = state["stats"][0]
+    assert summary["observed"] == 3
+    assert summary["missing"] == 0
+    assert summary["sum"] == pytest.approx(10.0)
+    assert summary["sum_sq"] == pytest.approx(38.0)

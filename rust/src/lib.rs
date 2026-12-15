@@ -11,7 +11,7 @@ mod types;
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3_arrow::PyTable;
+use pyo3_arrow::{PyRecordBatchReader, PyTable};
 
 use types::{AutoConfig, SemanticRole};
 
@@ -100,8 +100,7 @@ fn feature_stats_cpu(
             .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
         py.detach(|| state::summarize_features(data, rows, cols, &specs))
     };
-    serde_json::to_string(&summary)
-        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    serde_json::to_string(&summary).map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 #[pyfunction]
@@ -183,6 +182,13 @@ fn sufficient_stats_arrow(table: PyTable, names_json: &str) -> PyResult<String> 
 fn feature_stats_arrow(table: PyTable, recipe_json: &str) -> PyResult<String> {
     arrow_exec::feature_stats_arrow(table, recipe_json)
 }
+#[pyfunction]
+fn feature_stats_arrow_stream(
+    reader: PyRecordBatchReader,
+    recipe_json: &str,
+) -> PyResult<String> {
+    arrow_exec::feature_stats_arrow_stream(reader, recipe_json)
+}
 
 #[pyfunction]
 fn merge_sufficient_stats(left_json: &str, right_json: &str) -> PyResult<String> {
@@ -230,6 +236,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(transform_arrow, module)?)?;
     module.add_function(wrap_pyfunction!(sufficient_stats_arrow, module)?)?;
     module.add_function(wrap_pyfunction!(feature_stats_arrow, module)?)?;
+    module.add_function(wrap_pyfunction!(feature_stats_arrow_stream, module)?)?;
     module.add_function(wrap_pyfunction!(merge_sufficient_stats, module)?)?;
     module.add_function(wrap_pyfunction!(parquet_info, module)?)?;
     module.add_function(wrap_pyfunction!(calibrate_parquet, module)?)?;

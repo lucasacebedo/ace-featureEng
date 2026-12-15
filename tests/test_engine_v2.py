@@ -215,6 +215,15 @@ def test_transform_falls_back_to_chunk_encoding_under_tight_memory(monkeypatch):
     )
     engineer.fit(X, y)
 
+    input_bytes = len(X) * X.shape[1] * 8
+    output_bytes = len(X) * max(len(engineer.generated_feature_names_), 1) * 8
+    # Force a budget that can hold the output plus only half of one full
+    # encoded input matrix. This remains a chunking test even when the
+    # complementarity selector changes the number of generated features.
+    engineer.max_memory_mb = (
+        output_bytes + max(input_bytes // 2, 1)
+    ) / 1024**2
+
     calls = {"count": 0}
     original = _reference._matrix_only
 
@@ -226,8 +235,6 @@ def test_transform_falls_back_to_chunk_encoding_under_tight_memory(monkeypatch):
     with contextlib.suppress(ComputationBudgetExceeded):
         engineer.transform(X)
 
-    input_bytes = len(X) * X.shape[1] * 8
-    output_bytes = len(X) * max(len(engineer.generated_feature_names_), 1) * 8
     budget = min(
         256 * 1024**2,
         max(0, int(engineer.max_memory_mb * 1024**2) - output_bytes),

@@ -14,7 +14,7 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::{ArrowWriter, ProjectionMask};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3_arrow::PyTable;
+use pyo3_arrow::{PyRecordBatchReader, PyTable};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -479,6 +479,93 @@ pub fn transform_arrow<'py>(
     PyTable::try_new(output_batches, final_schema)?.into_arro3(py)
 }
 
+#[inline]
+fn float64_value(array: &Float64Array, row: usize) -> f64 {
+    if array.is_null(row) {
+        f64::NAN
+    } else {
+        array.value(row)
+    }
+}
+
+fn fast_float64_feature_stats(
+    spec: &FeatureSpec,
+    columns: &[Option<ColumnView<'_>>],
+    rows: usize,
+) -> Option<NumericSketch> {
+    use crate::types::Operator;
+
+    if spec.inputs.is_empty() {
+        return None;
+    }
+    let arrays = spec
+        .inputs
+        .iter()
+        .map(|&index| match columns.get(index).and_then(Option::as_ref) {
+            Some(ColumnView::Float64(values)) => Some(*values),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+
+    let mut summary = NumericSketch::default();
+    match spec.operator {
+        Operator::Identity if arrays.len() == 1 => {
+            let input = arrays[0];
+            for row in 0..rows {
+                summary.update(float64_value(input, row));
+            }
+        }
+        Operator::SafeRatio if arrays.len() == 2 => {
+            let left = arrays[0];
+            let right = arrays[1];
+            for row in 0..rows {
+                let numerator = float64_value(left, row);
+                let denominator = float64_value(right, row);
+                let value = if numerator.is_finite()
+                    && denominator.is_finite()
+                    && denominator.abs() > 1.0e-12
+                {
+                    numerator / denominator
+                } else {
+                    f64::NAN
+                };
+                summary.update(value);
+            }
+        }
+        Operator::Difference if arrays.len() == 2 => {
+            let left = arrays[0];
+            let right = arrays[1];
+            for row in 0..rows {
+                summary.update(float64_value(left, row) - float64_value(right, row));
+            }
+        }
+        Operator::Product if arrays.len() == 2 => {
+            let left = arrays[0];
+            let right = arrays[1];
+            for row in 0..rows {
+                summary.update(float64_value(left, row) * float64_value(right, row));
+            }
+        }
+        Operator::Mean if arrays.len() == 2 => {
+            let left = arrays[0];
+            let right = arrays[1];
+            for row in 0..rows {
+                let a = float64_value(left, row);
+                let b = float64_value(right, row);
+                let value = match (a.is_finite(), b.is_finite()) {
+                    (true, true) => (a + b) * 0.5,
+                    (true, false) => a,
+                    (false, true) => b,
+                    (false, false) => f64::NAN,
+                };
+                summary.update(value);
+            }
+        }
+        _ => return None,
+    }
+    Some(summary)
+}
+
 fn feature_stats_ordered_batch(
     batch: &RecordBatch,
     specs: &[FeatureSpec],
@@ -492,6 +579,9 @@ fn feature_stats_ordered_batch(
     let mut output: Vec<NumericSketch> = specs
         .par_iter()
         .map(|spec| {
+            if let Some(summary) = fast_float64_feature_stats(spec, &columns, rows) {
+                return summary;
+            }
             let mut summary = NumericSketch::default();
             for row in 0..rows {
                 summary.update(cpu::compute(spec, |column| {
@@ -535,8 +625,7 @@ fn feature_stats_ordered_batch(
                     |input| view_value(&columns, input, row),
                     &mut metrics,
                 );
-                for ((_, metric_index), (_, summary)) in
-                    requested.iter().zip(summaries.iter_mut())
+                for ((_, metric_index), (_, summary)) in requested.iter().zip(summaries.iter_mut())
                 {
                     summary.update(metrics[*metric_index]);
                 }
@@ -553,6 +642,58 @@ fn feature_stats_ordered_batch(
     }
     output.extend(temporal_stats);
     Ok(output)
+}
+
+fn merge_numeric_stats(target: &mut [NumericSketch], source: &[NumericSketch]) {
+    for (left, right) in target.iter_mut().zip(source) {
+        left.merge(right);
+    }
+}
+
+pub fn feature_stats_arrow_stream(
+    reader: PyRecordBatchReader,
+    recipe_json: &str,
+) -> PyResult<String> {
+    let RecipePayload {
+        expected_names,
+        specs,
+        groups,
+        selected_temporal,
+        generated_names,
+        keep_original: _,
+    } = parse_recipe(recipe_json)?;
+
+    if generated_names.len() != specs.len() + selected_temporal.len() {
+        return Err(PyValueError::new_err(
+            "Generated feature names do not match regular + temporal outputs",
+        ));
+    }
+
+    let mut reader = reader.into_reader()?;
+    let schema = reader.schema();
+    let positions =
+        expected_positions(schema.as_ref(), &expected_names).map_err(PyValueError::new_err)?;
+    let mut stats = vec![NumericSketch::default(); generated_names.len()];
+    let mut rows = 0usize;
+
+    for batch in reader.by_ref() {
+        let batch = batch.map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        let ordered = batch
+            .project(&positions)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        rows = rows.saturating_add(ordered.num_rows());
+        let batch_stats =
+            feature_stats_ordered_batch(&ordered, &specs, &groups, &selected_temporal)
+                .map_err(PyRuntimeError::new_err)?;
+        merge_numeric_stats(&mut stats, &batch_stats);
+    }
+
+    serde_json::to_string(&MatrixSketch {
+        rows,
+        columns: generated_names.len(),
+        stats,
+    })
+    .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 pub fn feature_stats_arrow(table: PyTable, recipe_json: &str) -> PyResult<String> {
@@ -582,16 +723,10 @@ pub fn feature_stats_arrow(table: PyTable, recipe_json: &str) -> PyResult<String
             .project(&positions)
             .map_err(|error| PyValueError::new_err(error.to_string()))?;
         rows = rows.saturating_add(ordered.num_rows());
-        let batch_stats = feature_stats_ordered_batch(
-            &ordered,
-            &specs,
-            &groups,
-            &selected_temporal,
-        )
-        .map_err(PyRuntimeError::new_err)?;
-        for (target, source) in stats.iter_mut().zip(&batch_stats) {
-            target.merge(source);
-        }
+        let batch_stats =
+            feature_stats_ordered_batch(&ordered, &specs, &groups, &selected_temporal)
+                .map_err(PyRuntimeError::new_err)?;
+        merge_numeric_stats(&mut stats, &batch_stats);
     }
 
     serde_json::to_string(&MatrixSketch {
