@@ -52,5 +52,5 @@ jobs:
                   f"{row['selected_auc']:.4f} | {row['selected_materialized_seconds']:.2f}s |"
               )
           PY
-          cat baseline-comment.md
-          gh pr comment "$PR" --body-file baseline-comment.md
+          cat optimization-comment.md
+          gh pr comment "$PR" --body-file optimization-comment.md

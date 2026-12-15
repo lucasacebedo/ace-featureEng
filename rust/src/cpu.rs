@@ -750,6 +750,7 @@ where
         .sum()
 }
 
+#[allow(dead_code)]
 pub fn checksum_accessor_fused<F>(rows: usize, specs: &[FeatureSpec], value_at: F) -> f64
 where
     F: Fn(usize, usize) -> f64 + Sync,

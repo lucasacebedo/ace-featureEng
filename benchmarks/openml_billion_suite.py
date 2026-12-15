@@ -35,7 +35,6 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
-
 from ace_feature_eng import AceFeatureEngineer, __version__
 
 
@@ -45,6 +44,8 @@ DEFAULT_DATASETS = {
     40927: "CIFAR_10",
     41081: "SVHN",
     1038: "gina_agnostic",
+    41161: "riccardo",
+    41165: "robert",
 }
 
 

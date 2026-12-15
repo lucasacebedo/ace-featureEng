@@ -26,6 +26,63 @@ const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 const CODE_MASK: u64 = (1_u64 << 52) - 1;
 
+fn unary_numeric_checksum<T, F>(
+    values: &[T],
+    rows: usize,
+    operator: Operator,
+    weight: f64,
+    to_f64: F,
+) -> Option<f64>
+where
+    T: Copy,
+    F: Fn(T) -> f64,
+{
+    let values = &values[..rows.min(values.len())];
+    let mut checksum = 0.0_f64;
+    match operator {
+        Operator::Identity => {
+            for &raw in values {
+                let value = to_f64(raw);
+                if value.is_finite() {
+                    checksum += value * weight;
+                }
+            }
+        }
+        Operator::SignedLog1p => {
+            for &raw in values {
+                let value = cpu::signed_log1p_fast(to_f64(raw));
+                if value.is_finite() {
+                    checksum += value * weight;
+                }
+            }
+        }
+        Operator::PositiveFlag => {
+            for &raw in values {
+                let value = to_f64(raw);
+                checksum += f64::from(value.is_finite() && value > 0.0) * weight;
+            }
+        }
+        Operator::MissingFlag => {
+            for &raw in values {
+                checksum += f64::from(!to_f64(raw).is_finite()) * weight;
+            }
+        }
+        Operator::SeverityBucket => {
+            for &raw in values {
+                let value = to_f64(raw);
+                let derived = if value.is_finite() {
+                    value.max(0.0).floor().min(5.0)
+                } else {
+                    6.0
+                };
+                checksum += derived * weight;
+            }
+        }
+        _ => return None,
+    }
+    Some(std::hint::black_box(checksum))
+}
+
 enum ColumnView<'a> {
     F64(&'a Float64Array),
     F32(&'a Float32Array),
@@ -48,34 +105,74 @@ impl ColumnView<'_> {
     fn value(&self, row: usize) -> f64 {
         match self {
             Self::F64(values) => {
-                if values.is_null(row) { f64::NAN } else { values.value(row) }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    values.value(row)
+                }
             }
             Self::F32(values) => {
-                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(row))
+                }
             }
             Self::I64(values) => {
-                if values.is_null(row) { f64::NAN } else { values.value(row) as f64 }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    values.value(row) as f64
+                }
             }
             Self::I32(values) => {
-                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(row))
+                }
             }
             Self::I16(values) => {
-                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(row))
+                }
             }
             Self::I8(values) => {
-                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(row))
+                }
             }
             Self::U64(values) => {
-                if values.is_null(row) { f64::NAN } else { values.value(row) as f64 }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    values.value(row) as f64
+                }
             }
             Self::U32(values) => {
-                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(row))
+                }
             }
             Self::U16(values) => {
-                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(row))
+                }
             }
             Self::U8(values) => {
-                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(row))
+                }
             }
             Self::Bool(values) => {
                 if values.is_null(row) {
@@ -87,12 +184,101 @@ impl ColumnView<'_> {
                 }
             }
             Self::Utf8(values) => {
-                if values.is_null(row) { f64::NAN } else { stable_code(values.value(row)) }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    stable_code(values.value(row))
+                }
             }
             Self::LargeUtf8(values) => {
-                if values.is_null(row) { f64::NAN } else { stable_code(values.value(row)) }
+                if values.is_null(row) {
+                    f64::NAN
+                } else {
+                    stable_code(values.value(row))
+                }
             }
             Self::Owned(values) => values.get(row).copied().unwrap_or(f64::NAN),
+        }
+    }
+
+    fn checksum_unary(
+        &self,
+        rows: usize,
+        operator: Operator,
+        weight: f64,
+    ) -> Option<f64> {
+        match self {
+            Self::F64(values) if values.null_count() == 0 => unary_numeric_checksum(
+                values.values().as_ref(),
+                rows,
+                operator,
+                weight,
+                |value| value,
+            ),
+            Self::F32(values) if values.null_count() == 0 => unary_numeric_checksum(
+                values.values().as_ref(),
+                rows,
+                operator,
+                weight,
+                f64::from,
+            ),
+            Self::I64(values) if values.null_count() == 0 => unary_numeric_checksum(
+                values.values().as_ref(),
+                rows,
+                operator,
+                weight,
+                |value| value as f64,
+            ),
+            Self::I32(values) if values.null_count() == 0 => unary_numeric_checksum(
+                values.values().as_ref(),
+                rows,
+                operator,
+                weight,
+                f64::from,
+            ),
+            Self::I16(values) if values.null_count() == 0 => unary_numeric_checksum(
+                values.values().as_ref(),
+                rows,
+                operator,
+                weight,
+                f64::from,
+            ),
+            Self::I8(values) if values.null_count() == 0 => unary_numeric_checksum(
+                values.values().as_ref(),
+                rows,
+                operator,
+                weight,
+                f64::from,
+            ),
+            Self::U64(values) if values.null_count() == 0 => unary_numeric_checksum(
+                values.values().as_ref(),
+                rows,
+                operator,
+                weight,
+                |value| value as f64,
+            ),
+            Self::U32(values) if values.null_count() == 0 => unary_numeric_checksum(
+                values.values().as_ref(),
+                rows,
+                operator,
+                weight,
+                f64::from,
+            ),
+            Self::U16(values) if values.null_count() == 0 => unary_numeric_checksum(
+                values.values().as_ref(),
+                rows,
+                operator,
+                weight,
+                f64::from,
+            ),
+            Self::U8(values) if values.null_count() == 0 => unary_numeric_checksum(
+                values.values().as_ref(),
+                rows,
+                operator,
+                weight,
+                f64::from,
+            ),
+            _ => None,
         }
     }
 
@@ -103,8 +289,7 @@ impl ColumnView<'_> {
     fn contains_missing(&self) -> bool {
         match self {
             Self::F64(values) => {
-                values.null_count() > 0
-                    || values.values().iter().any(|value| !value.is_finite())
+                values.null_count() > 0 || values.values().iter().any(|value| !value.is_finite())
             }
             Self::F32(values) => {
                 values.null_count() > 0
@@ -220,6 +405,7 @@ pub struct KernelProbe {
 enum KernelStrategy {
     FeatureParallel,
     FusedByInput,
+    UnaryDirect,
 }
 
 impl KernelStrategy {
@@ -227,6 +413,7 @@ impl KernelStrategy {
         match self {
             Self::FeatureParallel => "feature_parallel",
             Self::FusedByInput => "fused_by_input",
+            Self::UnaryDirect => "unary_direct",
         }
     }
 }
@@ -741,6 +928,39 @@ pub fn calibrate_parquet(path: &str, recipe_json: &str, sample_rows: usize) -> P
     .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
+fn checksum_unary_direct(
+    columns: &[Option<ColumnView<'_>>],
+    rows: usize,
+    specs: &[FeatureSpec],
+) -> f64 {
+    specs
+        .par_iter()
+        .enumerate()
+        .map(|(feature_index, spec)| {
+            let weight = 1.0e-18 * (feature_index as f64 + 1.0);
+            if spec.inputs.len() == 1
+                && let Some(view) = columns.get(spec.inputs[0]).and_then(Option::as_ref)
+                && let Some(checksum) = view.checksum_unary(rows, spec.operator, weight)
+            {
+                return checksum;
+            }
+
+            let mut checksum = 0.0_f64;
+            for row in 0..rows {
+                let derived = cpu::compute(spec, |column| {
+                    columns
+                        .get(column)
+                        .and_then(Option::as_ref)
+                        .map_or(f64::NAN, |values| values.value(row))
+                });
+                if derived.is_finite() {
+                    checksum += derived * weight;
+                }
+            }
+            std::hint::black_box(checksum)
+        })
+        .sum()
+}
 
 fn kernel_checksum_ordered_batch(
     batch: &RecordBatch,
@@ -760,17 +980,18 @@ fn kernel_checksum_ordered_batch(
     };
     let regular = match strategy {
         KernelStrategy::FeatureParallel => {
-            cpu::checksum_accessor(batch.num_rows(), specs, &value_at)
+            cpu::checksum_accessor(batch.num_rows(), specs, value_at)
         }
         KernelStrategy::FusedByInput => {
-            cpu::checksum_compiled_accessor(batch.num_rows(), fused_program, &value_at)
+            cpu::checksum_compiled_accessor(batch.num_rows(), fused_program, value_at)
         }
+        KernelStrategy::UnaryDirect => checksum_unary_direct(&columns, batch.num_rows(), specs),
     };
-    let temporal =
-        temporal::checksum_accessor(batch.num_rows(), groups, selected_temporal, &value_at);
+    let temporal = temporal::checksum_accessor(batch.num_rows(), groups, selected_temporal, value_at);
     Ok(std::hint::black_box(regular + temporal))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn replay_kernel_batches(
     batches: &[RecordBatch],
     required: &[usize],
@@ -985,7 +1206,7 @@ pub fn benchmark_arrow_kernel(
         specs,
         groups,
         selected_temporal,
-        generated_names,
+        generated_names: _,
         keep_original: _,
     } = parse_recipe(recipe_json)?;
     let (batches, schema) = table.into_inner();
@@ -1046,6 +1267,7 @@ pub fn benchmark_arrow_kernel(
     let strategies = [
         KernelStrategy::FeatureParallel,
         KernelStrategy::FusedByInput,
+        KernelStrategy::UnaryDirect,
     ];
     let mut probes = Vec::new();
     let mut best_batch_rows = max_batch.clamp(1, 32_768);

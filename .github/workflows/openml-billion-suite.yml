@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 7
       matrix:
         include:
           - dataset_id: 554
@@ -55,6 +55,10 @@ jobs:
             label: svhn
           - dataset_id: 1038
             label: gina_agnostic
+          - dataset_id: 41161
+            label: riccardo
+          - dataset_id: 41165
+            label: robert
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -158,7 +162,11 @@ jobs:
                   'constant_folded': int(full.get('constant_folded_features', 0)),
                   'full_kernel_seconds': float(full['estimated_target_seconds']),
                   'full_derived_values_per_second': dvps,
-                  'throughput_speedup_vs_baseline': dvps / baseline_dvps[dataset_id],
+                  'throughput_speedup_vs_baseline': (
+                      dvps / baseline_dvps[dataset_id]
+                      if dataset_id in baseline_dvps
+                      else None
+                  ),
                   'best_strategy': full.get('best_strategy', 'feature_parallel'),
                   'required_inputs': int(full['required_input_columns']),
                   'zero_copy_ratio': float(full['zero_copy_ratio']),
@@ -170,23 +178,27 @@ jobs:
 
           full_seconds=[r['full_kernel_seconds'] for r in rows]
           materialized=[r['selected_materialized_seconds'] for r in rows]
-          speedups=[r['throughput_speedup_vs_baseline'] for r in rows]
+          speedups=[
+              r['throughput_speedup_vs_baseline']
+              for r in rows
+              if r['throughput_speedup_vs_baseline'] is not None
+          ]
           result={
               'datasets_completed': len(rows),
-              'target_datasets': 5,
+              'target_datasets': 7,
               'rows': rows,
               'median_full_kernel_seconds': statistics.median(full_seconds) if rows else None,
               'worst_full_kernel_seconds': max(full_seconds) if rows else None,
               'median_selected_materialized_seconds': statistics.median(materialized) if rows else None,
-              'median_throughput_speedup_vs_baseline': statistics.median(speedups) if rows else None,
+              'median_throughput_speedup_vs_baseline': statistics.median(speedups) if speedups else None,
               'datasets_full_graph_under_10s': sum(r['full_kernel_seconds'] <= 10.0 for r in rows),
               'datasets_auc_above_random': sum(r['selected_auc'] > 0.505 for r in rows),
               'all_zero_copy': bool(rows) and all(r['zero_copy_ratio'] >= 0.999 for r in rows),
           }
           pathlib.Path('openml_billion_summary.json').write_text(json.dumps(result, indent=2))
           print(json.dumps(result, indent=2))
-          if len(rows) != 5:
-              raise SystemExit(f"Incomplete suite: {len(rows)}/5 datasets")
+          if len(rows) != 7:
+              raise SystemExit(f"Incomplete suite: {len(rows)}/7 datasets")
           if not result['all_zero_copy']:
               raise SystemExit("Zero-copy gate failed on at least one dataset")
           PY
@@ -209,9 +221,13 @@ jobs:
           print(f"- Completed: **{r['datasets_completed']} / {r['target_datasets']}**")
           print(f"- Median full-candidate kernel estimate: **{r['median_full_kernel_seconds']:.2f}s**")
           print(f"- Worst full-candidate kernel estimate: **{r['worst_full_kernel_seconds']:.2f}s**")
-          print(f"- Median throughput improvement vs first baseline: **{r['median_throughput_speedup_vs_baseline']:.2f}x**")
-          print(f"- Full graph <=10s: **{r['datasets_full_graph_under_10s']} / 5**")
-          print(f"- Selected AUC >0.505: **{r['datasets_auc_above_random']} / 5**")
+          median_speedup=r['median_throughput_speedup_vs_baseline']
+          if median_speedup is None:
+              print("- Median throughput improvement vs first baseline: **n/a**")
+          else:
+              print(f"- Median throughput improvement vs first baseline: **{median_speedup:.2f}x**")
+          print(f"- Full graph <=10s: **{r['datasets_full_graph_under_10s']} / 7**")
+          print(f"- Selected AUC >0.505: **{r['datasets_auc_above_random']} / 7**")
           print(f"- All zero-copy: **{r['all_zero_copy']}**")
           print()
           print('| OpenML | Dataset | Card med/p90 | Full/active | Folded | Strategy | Inputs | Full 1B | Derived/s | vs baseline | AUC | Selected materialized |')
@@ -224,8 +240,12 @@ jobs:
                   f"{row['constant_folded']} | {row['best_strategy']} | "
                   f"{row['required_inputs']} | {row['full_kernel_seconds']:.2f}s | "
                   f"{row['full_derived_values_per_second']:,.0f} | "
-                  f"{row['throughput_speedup_vs_baseline']:.2f}x | "
-                  f"{row['selected_auc']:.4f} | {row['selected_materialized_seconds']:.2f}s |"
+                  + (
+                      f"{row['throughput_speedup_vs_baseline']:.2f}x | "
+                      if row['throughput_speedup_vs_baseline'] is not None
+                      else "baseline | "
+                  )
+                  + f"{row['selected_auc']:.4f} | {row['selected_materialized_seconds']:.2f}s |"
               )
           PY
           cat suite-comment.md
