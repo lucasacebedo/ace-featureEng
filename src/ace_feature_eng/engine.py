@@ -907,6 +907,20 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         recipe = self._native_payload()
         return _native.transform_arrow(table, recipe)
 
+    def transform_stream(self, batches: Any):
+        """Yield transformed Arrow C-stream batches with bounded memory.
+
+        Each input item must expose the Arrow C stream interface. The engine
+        processes and releases one item at a time; it never concatenates the
+        source or materializes the full transformed dataset.
+        """
+        if not hasattr(self, "feature_specs_"):
+            raise RuntimeError(
+                "AceFeatureEngineer must be fitted before transform_stream"
+            )
+        for batch in batches:
+            yield self.transform_arrow(batch)
+
     def benchmark_scale_arrow(
         self,
         table: Any,

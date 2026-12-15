@@ -335,11 +335,15 @@ fn generated_columns(
 
     if !groups.is_empty() && !selected_temporal.is_empty() {
         let temporal = temporal::transform_accessor(rows, groups, &value_at);
-        for &index in selected_temporal {
-            let values = temporal
-                .get(index)
-                .ok_or_else(|| format!("Temporal output index {index} is out of bounds"))?;
-            output.push(Arc::new(Float64Array::from(values.clone())) as ArrayRef);
+        let selected: std::collections::HashSet<usize> =
+            selected_temporal.iter().copied().collect();
+        for (index, values) in temporal.into_iter().enumerate() {
+            if selected.contains(&index) {
+                output.push(Arc::new(Float64Array::from(values)) as ArrayRef);
+            }
+        }
+        if output.len() != specs.len() + selected_temporal.len() {
+            return Err("Temporal output selection did not match requested indices".to_string());
         }
     }
     Ok(output)
