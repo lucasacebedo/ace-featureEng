@@ -166,6 +166,44 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             )
         return specs
 
+    @staticmethod
+    def _observed_missing_inputs(frame: pd.DataFrame) -> set[int]:
+        """Return columns with missing or non-finite values in bounded discovery data."""
+        observed: set[int] = set()
+        for index, name in enumerate(frame.columns):
+            series = frame[name]
+            if series.isna().any():
+                observed.add(index)
+                continue
+            if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+                values = pd.to_numeric(series, errors="coerce").to_numpy(
+                    dtype=np.float64,
+                    copy=False,
+                )
+                if not np.isfinite(values).all():
+                    observed.add(index)
+        return observed
+
+    @staticmethod
+    def _prune_uninformative_missing_flags(
+        specs: list[dict[str, Any]],
+        observed_missing_inputs: set[int],
+    ) -> tuple[list[dict[str, Any]], int]:
+        kept: list[dict[str, Any]] = []
+        removed = 0
+        for spec in specs:
+            is_missing_flag = str(spec.get("operator")) == "missing_flag"
+            inputs = list(spec.get("inputs", ()))
+            if (
+                is_missing_flag
+                and len(inputs) == 1
+                and int(inputs[0]) not in observed_missing_inputs
+            ):
+                removed += 1
+                continue
+            kept.append(spec)
+        return kept, removed
+
     def _candidate_plan(
         self,
         frame: pd.DataFrame,
@@ -230,6 +268,15 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         directive = request_directive(self.planner, context, self.planner_callback)
         specs = apply_directive(specs, directive)
         temporal_groups = apply_series_directive(temporal_groups, directive)
+
+        observed_missing_inputs = self._observed_missing_inputs(frame)
+        specs, pruned_missing = self._prune_uninformative_missing_flags(
+            specs,
+            observed_missing_inputs,
+        )
+        self.planner_pruned_missing_flags_ = int(pruned_missing)
+        self.planner_observed_missing_inputs_ = sorted(observed_missing_inputs)
+
         self.fallback_plan_used_ = False
         if not specs and not temporal_groups and names:
             specs = self._fallback_identity_specs(names)
@@ -439,6 +486,15 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         self.roles_, self.unique_counts_ = self._infer(frame)
         self.auto_config_ = _reference.AutoConfig.resolve(len(frame), len(frame.columns))
         specs, temporal_groups = self._candidate_plan(frame, y)
+        # Keep the planner-complete graph before effort/policy truncation. This
+        # is used only for diagnostics and fused scale benchmarks; ordinary
+        # fit/transform still obey the selected execution policy.
+        self.planner_candidate_feature_specs_ = [dict(spec) for spec in specs]
+        self.planner_candidate_temporal_groups_ = list(temporal_groups)
+        self.planner_candidate_generated_feature_names_ = [
+            str(spec["name"]) for spec in specs
+        ] + temporal_feature_names(temporal_groups)
+
         candidate_count = len(specs) + len(temporal_groups) * len(TEMPORAL_METRICS)
         self.backend_, self.device_, self.backend_reason_ = self._resolve_backend(
             len(frame), candidate_count
@@ -541,6 +597,26 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         final_cap = min(self.max_features or policy.output_cap, policy.output_cap)
 
         all_temporal_names = temporal_feature_names(temporal_groups)
+        self.candidate_feature_specs_ = list(
+            getattr(self, "planner_candidate_feature_specs_", specs)
+        )
+        self.candidate_temporal_groups_ = list(
+            getattr(self, "planner_candidate_temporal_groups_", temporal_groups)
+        )
+        candidate_temporal_names = temporal_feature_names(
+            self.candidate_temporal_groups_
+        )
+        self.candidate_temporal_output_indices_ = list(
+            range(len(candidate_temporal_names))
+        )
+        self.candidate_generated_feature_names_ = list(
+            getattr(
+                self,
+                "planner_candidate_generated_feature_names_",
+                [str(spec["name"]) for spec in self.candidate_feature_specs_]
+                + candidate_temporal_names,
+            )
+        )
         self.feature_quality_: list[dict[str, Any]] = []
 
         if y is not None and self.quality_filter and len(np.unique(np.asarray(y))) == 2:
@@ -876,18 +952,36 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         }
         return result if self.output == "pandas" else result.to_numpy()
 
-    def _native_payload(self) -> str:
+    def _native_payload(self, *, candidate_graph: bool = False) -> str:
         if not hasattr(self, "feature_specs_"):
             raise RuntimeError(
                 "AceFeatureEngineer must be fitted before native export"
             )
+        if candidate_graph:
+            specs = getattr(self, "candidate_feature_specs_", self.feature_specs_)
+            groups = getattr(self, "candidate_temporal_groups_", self.temporal_groups_)
+            selected_temporal = getattr(
+                self,
+                "candidate_temporal_output_indices_",
+                self.temporal_output_indices_,
+            )
+            generated_names = getattr(
+                self,
+                "candidate_generated_feature_names_",
+                self.generated_feature_names_,
+            )
+        else:
+            specs = self.feature_specs_
+            groups = self.temporal_groups_
+            selected_temporal = self.temporal_output_indices_
+            generated_names = self.generated_feature_names_
         return json.dumps(
             {
                 "expected_names": [str(name) for name in self.feature_names_in_],
-                "specs": self.feature_specs_,
-                "groups": [group.as_dict() for group in self.temporal_groups_],
-                "selected_temporal": self.temporal_output_indices_,
-                "generated_names": self.generated_feature_names_,
+                "specs": specs,
+                "groups": [group.as_dict() for group in groups],
+                "selected_temporal": selected_temporal,
+                "generated_names": generated_names,
                 "keep_original": self.keep_original,
             }
         )
@@ -906,6 +1000,273 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             self._enforce_transform_budget(int(rows))
         recipe = self._native_payload()
         return _native.transform_arrow(table, recipe)
+
+    def transform_stream(self, batches: Any):
+        """Yield transformed Arrow C-stream batches with bounded memory.
+
+        Each input item must expose the Arrow C stream interface. The engine
+        processes and releases one item at a time; it never concatenates the
+        source or materializes the full transformed dataset.
+        """
+        if not hasattr(self, "feature_specs_"):
+            raise RuntimeError(
+                "AceFeatureEngineer must be fitted before transform_stream"
+            )
+        for batch in batches:
+            yield self.transform_arrow(batch)
+
+    def virtual_feature_graph(
+        self,
+        *,
+        target_rows: int | None = None,
+        candidate_graph: bool = True,
+        dictionary_limit: int = 4096,
+    ) -> dict[str, Any]:
+        """Compile a late-materialized execution view without allocating outputs."""
+        from .virtual import compile_virtual_graph
+
+        if not hasattr(self, "feature_specs_"):
+            raise RuntimeError(
+                "AceFeatureEngineer must be fitted before compiling a virtual graph"
+            )
+        specs = (
+            list(getattr(self, "candidate_feature_specs_", ()) or ())
+            if candidate_graph
+            else list(self.feature_specs_)
+        )
+        if not specs:
+            specs = list(self.feature_specs_)
+        graph = compile_virtual_graph(
+            specs,
+            unique_counts=getattr(self, "unique_counts_", ()),
+            source_columns=int(self.n_features_in_),
+            dictionary_limit=int(dictionary_limit),
+        )
+        result = graph.as_dict(target_rows=target_rows)
+        result["candidate_graph"] = bool(candidate_graph)
+        result["materialized"] = False
+        return result
+
+    def benchmark_virtual_candidate_kernel_arrow(
+        self,
+        table: Any,
+        *,
+        target_rows: int = 1_000_000_000,
+        target_columns: int = 500,
+        probe_rows: int = 1_000_000,
+        execute_if_estimated_under: float = 10.0,
+        dictionary_limit: int = 4096,
+    ) -> dict[str, Any]:
+        """Benchmark only candidate work that cannot be eliminated algebraically.
+
+        Identity and strictly monotonic unary transforms remain symbolic during
+        rank-based discovery. They are materialized only if they survive
+        selection or a downstream consumer explicitly requests their values.
+        """
+        from .virtual import compile_virtual_graph
+
+        if _native is None or not hasattr(_native, "benchmark_arrow_kernel"):
+            raise RuntimeError(
+                "Virtual candidate benchmarking requires the compiled "
+                "ace-featureEng Rust extension"
+            )
+        specs = list(
+            getattr(self, "candidate_feature_specs_", self.feature_specs_)
+        )
+        groups = list(
+            getattr(self, "candidate_temporal_groups_", self.temporal_groups_)
+        )
+        selected_temporal = list(
+            getattr(
+                self,
+                "candidate_temporal_output_indices_",
+                self.temporal_output_indices_,
+            )
+        )
+        graph = compile_virtual_graph(
+            specs,
+            unique_counts=getattr(self, "unique_counts_", ()),
+            source_columns=int(self.n_features_in_),
+            dictionary_limit=int(dictionary_limit),
+        )
+        physical_specs = [
+            specs[index] for index in graph.physical_discovery_indices
+        ]
+        all_temporal_names = temporal_feature_names(groups)
+        temporal_names = [
+            all_temporal_names[index]
+            for index in selected_temporal
+            if 0 <= index < len(all_temporal_names)
+        ]
+        generated_names = [
+            str(spec["name"]) for spec in physical_specs
+        ] + temporal_names
+
+        graph_info = graph.as_dict(target_rows=int(target_rows))
+        logical_generated = len(specs) + len(selected_temporal)
+        physical_generated = len(physical_specs) + len(selected_temporal)
+
+        if physical_generated == 0:
+            return {
+                "backend": "virtual-feature-graph",
+                "target_shape": [int(target_rows), int(target_columns)],
+                "candidate_graph": True,
+                "materialized_target": False,
+                "materialized_derived_output": False,
+                "estimated_target_seconds": 0.0,
+                "measured_target_seconds": 0.0,
+                "logical_generated_features": logical_generated,
+                "physical_generated_features": 0,
+                "virtualized_features": graph_info["virtualized_features"],
+                "virtualized_fraction": graph_info["virtualized_fraction"],
+                "virtual_graph": graph_info,
+            }
+
+        recipe = json.dumps(
+            {
+                "expected_names": [
+                    str(name) for name in self.feature_names_in_
+                ],
+                "specs": physical_specs,
+                "groups": [group.as_dict() for group in groups],
+                "selected_temporal": selected_temporal,
+                "generated_names": generated_names,
+                "keep_original": False,
+            }
+        )
+        result = json.loads(
+            _native.benchmark_arrow_kernel(
+                table,
+                recipe,
+                int(target_rows),
+                int(target_columns),
+                int(probe_rows),
+                float(execute_if_estimated_under),
+            )
+        )
+        result["backend"] = "virtual-feature-graph"
+        result["target_shape"] = [int(target_rows), int(target_columns)]
+        result["candidate_graph"] = True
+        result["materialized_target"] = False
+        result["materialized_derived_output"] = False
+        result["logical_generated_features"] = logical_generated
+        result["physical_generated_features"] = physical_generated
+        result["virtualized_features"] = graph_info["virtualized_features"]
+        result["virtualized_fraction"] = graph_info["virtualized_fraction"]
+        result["virtual_graph"] = graph_info
+        return result
+
+    def benchmark_candidate_kernel_arrow(
+        self,
+        table: Any,
+        *,
+        target_rows: int = 1_000_000_000,
+        target_columns: int = 500,
+        probe_rows: int = 1_000_000,
+        execute_if_estimated_under: float = 10.0,
+    ) -> dict[str, Any]:
+        """Benchmark every variable in the complete planned candidate graph.
+
+        Values are evaluated by the fused Rust reducer without materializing a
+        target-size derived-feature matrix.
+        """
+        if _native is None or not hasattr(_native, "benchmark_arrow_kernel"):
+            raise RuntimeError(
+                "Fused Arrow kernel benchmarking requires the compiled "
+                "ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload(candidate_graph=True)
+        result = json.loads(
+            _native.benchmark_arrow_kernel(
+                table,
+                recipe,
+                int(target_rows),
+                int(target_columns),
+                int(probe_rows),
+                float(execute_if_estimated_under),
+            )
+        )
+        result["backend"] = "rust-arrow-fused-candidate-graph"
+        result["target_shape"] = [int(target_rows), int(target_columns)]
+        result["materialized_target"] = False
+        result["materialized_derived_output"] = False
+        result["candidate_graph"] = True
+        return result
+
+    def benchmark_kernel_arrow(
+        self,
+        table: Any,
+        *,
+        target_rows: int = 1_000_000_000,
+        target_columns: int = 500,
+        probe_rows: int = 1_000_000,
+        execute_if_estimated_under: float = 10.0,
+    ) -> dict[str, Any]:
+        """Benchmark fused derived-variable calculation without output materialization.
+
+        Every generated value is evaluated by the Rust feature graph and consumed
+        immediately by a checksum reducer. This measures arithmetic throughput
+        independently from the physical cost of writing a potentially terabyte-
+        scale feature matrix.
+        """
+        if _native is None or not hasattr(_native, "benchmark_arrow_kernel"):
+            raise RuntimeError(
+                "Fused Arrow kernel benchmarking requires the compiled "
+                "ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        result = json.loads(
+            _native.benchmark_arrow_kernel(
+                table,
+                recipe,
+                int(target_rows),
+                int(target_columns),
+                int(probe_rows),
+                float(execute_if_estimated_under),
+            )
+        )
+        result["backend"] = "rust-arrow-fused-kernel"
+        result["target_shape"] = [int(target_rows), int(target_columns)]
+        result["materialized_target"] = False
+        result["materialized_derived_output"] = False
+        return result
+
+    def benchmark_scale_arrow(
+        self,
+        table: Any,
+        *,
+        target_rows: int = 1_000_000_000,
+        target_columns: int = 500,
+        probe_rows: int = 1_000_000,
+        execute_if_estimated_under: float = 10.0,
+    ) -> dict[str, Any]:
+        """Calibrate and optionally execute a logical billion-row Arrow benchmark.
+
+        The input Arrow buffers are reused without materializing the target-size
+        dataset. Rust autotunes record-batch size on a bounded probe,
+        extrapolates target latency, and only executes the full logical target
+        when the estimate is below execute_if_estimated_under.
+        """
+        if _native is None or not hasattr(_native, "benchmark_arrow_scale"):
+            raise RuntimeError(
+                "Billion-scale Arrow benchmarking requires the compiled "
+                "ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        result = json.loads(
+            _native.benchmark_arrow_scale(
+                table,
+                recipe,
+                int(target_rows),
+                int(target_columns),
+                int(probe_rows),
+                float(execute_if_estimated_under),
+            )
+        )
+        result["backend"] = "rust-arrow-zero-copy"
+        result["target_shape"] = [int(target_rows), int(target_columns)]
+        result["materialized_target"] = False
+        return result
 
     def parquet_info(self, path: str) -> dict[str, Any]:
         """Read only Parquet metadata; no feature columns are decoded."""
@@ -1064,6 +1425,16 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 group.as_dict() for group in self.temporal_groups_
             ],
             "generated": len(self.generated_feature_names_),
+            "candidate_generated": len(
+                getattr(
+                    self,
+                    "candidate_generated_feature_names_",
+                    self.generated_feature_names_,
+                )
+            ),
+            "planner_pruned_missing_flags": int(
+                getattr(self, "planner_pruned_missing_flags_", 0)
+            ),
             "business_semantics": dict(
                 getattr(self, "business_semantics_", {}) or {}
             ),

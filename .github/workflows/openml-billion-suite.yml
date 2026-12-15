@@ -1,0 +1,269 @@
+name: openml-billion-suite
+
+concurrency:
+  group: openml-billion-suite-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "rust/src/**"
+      - "src/ace_feature_eng/**"
+      - "benchmarks/openml_billion_suite.py"
+      - ".github/workflows/openml-billion-suite.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install -U pip maturin
+      - run: maturin build --release --out dist --interpreter python
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: openml-billion-wheel
+          path: dist/*.whl
+
+  benchmark:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        include:
+          - dataset_id: 554
+            label: mnist_784
+          - dataset_id: 40996
+            label: fashion_mnist
+          - dataset_id: 40927
+            label: cifar10
+          - dataset_id: 41081
+            label: svhn
+          - dataset_id: 1038
+            label: gina_agnostic
+          - dataset_id: 41161
+            label: riccardo
+          - dataset_id: 41165
+            label: robert
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: openml-billion-wheel
+          path: dist
+      - name: Install benchmark dependencies
+        run: |
+          python -m pip install --force-reinstall dist/*.whl
+          python -m pip install "pyarrow>=20,<21" "fsspec[http]>=2026.1" "requests>=2.32"
+      - name: Run real OpenML billion-scale benchmark
+        id: benchmark
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          python benchmarks/openml_billion_suite.py \
+            --dataset-id ${{ matrix.dataset_id }} \
+            --columns 500 \
+            --physical-rows 32768 \
+            --cardinality-profile-rows 2048 \
+            --cardinality-profile-columns 4096 \
+            --fit-rows 12000 \
+            --target-rows 1000000000 \
+            --probe-rows 1000000 \
+            --execute-if-estimated-under 10 \
+            --output "openml_${{ matrix.dataset_id }}.json" \
+            2>&1 | tee "openml_${{ matrix.dataset_id }}.log"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: openml-billion-result-${{ matrix.dataset_id }}
+          path: |
+            openml_${{ matrix.dataset_id }}.json
+            openml_${{ matrix.dataset_id }}.log
+          if-no-files-found: warn
+      - name: Publish benchmark failure
+        if: steps.benchmark.outcome == 'failure' && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          {
+            echo "## OpenML billion benchmark failure — ${{ matrix.dataset_id }} / ${{ matrix.label }}"
+            echo
+            echo '~~~text'
+            tail -n 120 "openml_${{ matrix.dataset_id }}.log"
+            echo '~~~'
+          } > benchmark-failure.md
+          gh pr comment "$PR" --body-file benchmark-failure.md
+      - name: Enforce dataset completion
+        if: steps.benchmark.outcome == 'failure'
+        run: exit 1
+
+  aggregate:
+    needs: benchmark
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          pattern: openml-billion-result-*
+          path: collected
+          merge-multiple: true
+      - name: Aggregate suite
+        shell: bash
+        run: |
+          python - <<'PY'
+          import glob, json, pathlib, statistics
+
+          baseline_dvps = {
+              1038: 600_217_885.0,
+              40927: 1_058_010_696.0,
+              40996: 828_410_761.0,
+              41081: 678_785_156.0,
+              554: 817_010_129.0,
+          }
+          files=sorted(glob.glob('collected/openml_*.json'))
+          rows=[]
+          for file in files:
+              r=json.loads(pathlib.Path(file).read_text())
+              full=r['full_graph']['kernel']
+              selected=r['selected_graph']
+              virtual=r['full_graph'].get('virtual_kernel', {})
+              virtual_plan=r['full_graph'].get('virtual_plan', {})
+              dataset_id=int(r['source']['dataset_id'])
+              dvps=float(full['derived_values_per_second'])
+              rows.append({
+                  'dataset_id': dataset_id,
+                  'name': r['source']['name'],
+                  'source_rows': int(r['source']['source_rows']),
+                  'source_columns': int(r['source']['source_columns']),
+                  'cardinality_median': float(r['source']['cardinality_median']),
+                  'cardinality_p90': float(r['source']['cardinality_p90']),
+                  'high_cardinality_selection': bool(r['source'].get('high_cardinality_selection')),
+                  'full_generated': int(r['full_graph']['generated_features']),
+                  'full_active_generated': int(full.get('active_generated_features', full['generated_features'])),
+                  'constant_folded': int(full.get('constant_folded_features', 0)),
+                  'full_kernel_seconds': float(full['estimated_target_seconds']),
+                  'full_derived_values_per_second': dvps,
+                  'throughput_speedup_vs_baseline': (
+                      dvps / baseline_dvps[dataset_id]
+                      if dataset_id in baseline_dvps
+                      else None
+                  ),
+                  'best_strategy': full.get('best_strategy', 'feature_parallel'),
+                  'virtualized_fraction': float(virtual_plan.get('virtualized_fraction', 0.0)),
+                  'virtualized_features': int(virtual_plan.get('virtualized_features', 0)),
+                  'virtual_physical_features': int(virtual_plan.get('physical_discovery_features', full['generated_features'])),
+                  'virtual_kernel_seconds': float(virtual.get('estimated_target_seconds', full['estimated_target_seconds'])),
+                  'required_inputs': int(full['required_input_columns']),
+                  'zero_copy_ratio': float(full['zero_copy_ratio']),
+                  'selected_auc': float(selected['auc']),
+                  'selected_generated': int(selected['generated_features']),
+                  'selected_kernel_seconds': float(selected['kernel']['estimated_target_seconds']),
+                  'selected_materialized_seconds': float(selected['materialized']['estimated_target_seconds']),
+              })
+
+          full_seconds=[r['full_kernel_seconds'] for r in rows]
+          materialized=[r['selected_materialized_seconds'] for r in rows]
+          virtual_seconds=[r['virtual_kernel_seconds'] for r in rows]
+          speedups=[
+              r['throughput_speedup_vs_baseline']
+              for r in rows
+              if r['throughput_speedup_vs_baseline'] is not None
+          ]
+          result={
+              'datasets_completed': len(rows),
+              'target_datasets': 7,
+              'rows': rows,
+              'median_full_kernel_seconds': statistics.median(full_seconds) if rows else None,
+              'worst_full_kernel_seconds': max(full_seconds) if rows else None,
+              'median_selected_materialized_seconds': statistics.median(materialized) if rows else None,
+              'median_virtual_kernel_seconds': statistics.median(virtual_seconds) if rows else None,
+              'worst_virtual_kernel_seconds': max(virtual_seconds) if rows else None,
+              'median_virtualized_fraction': statistics.median(
+                  [r['virtualized_fraction'] for r in rows]
+              ) if rows else None,
+              'median_throughput_speedup_vs_baseline': statistics.median(speedups) if speedups else None,
+              'datasets_full_graph_under_10s': sum(r['full_kernel_seconds'] <= 10.0 for r in rows),
+              'datasets_auc_above_random': sum(r['selected_auc'] > 0.505 for r in rows),
+              'all_zero_copy': bool(rows) and all(r['zero_copy_ratio'] >= 0.999 for r in rows),
+          }
+          pathlib.Path('openml_billion_summary.json').write_text(json.dumps(result, indent=2))
+          print(json.dumps(result, indent=2))
+          if len(rows) != 7:
+              raise SystemExit(f"Incomplete suite: {len(rows)}/7 datasets")
+          if not result['all_zero_copy']:
+              raise SystemExit("Zero-copy gate failed on at least one dataset")
+          PY
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: openml-billion-summary
+          path: openml_billion_summary.json
+      - name: Comment suite result
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python - <<'PY' > suite-comment.md
+          import json
+          r=json.load(open('openml_billion_summary.json'))
+          print('## OpenML high-cardinality 1B x 500 optimization loop')
+          print()
+          print(f"- Completed: **{r['datasets_completed']} / {r['target_datasets']}**")
+          print(f"- Median full-candidate kernel estimate: **{r['median_full_kernel_seconds']:.2f}s**")
+          print(f"- Worst full-candidate kernel estimate: **{r['worst_full_kernel_seconds']:.2f}s**")
+          print(f"- Median virtual-discovery kernel estimate: **{r['median_virtual_kernel_seconds']:.2f}s**")
+          print(f"- Worst virtual-discovery kernel estimate: **{r['worst_virtual_kernel_seconds']:.2f}s**")
+          print(f"- Median graph virtualized: **{r['median_virtualized_fraction']:.1%}**")
+          median_speedup=r['median_throughput_speedup_vs_baseline']
+          if median_speedup is None:
+              print("- Median throughput improvement vs first baseline: **n/a**")
+          else:
+              print(f"- Median throughput improvement vs first baseline: **{median_speedup:.2f}x**")
+          print(f"- Full graph <=10s: **{r['datasets_full_graph_under_10s']} / 7**")
+          print(f"- Selected AUC >0.505: **{r['datasets_auc_above_random']} / 7**")
+          print(f"- All zero-copy: **{r['all_zero_copy']}**")
+          print()
+          print('| OpenML | Dataset | Card med/p90 | Full/active | Virtual | Virtual 1B | Strategy | Full 1B | Derived/s | vs baseline | AUC | Selected materialized |')
+          print('|---:|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|')
+          for row in r['rows']:
+              print(
+                  f"| {row['dataset_id']} | {row['name']} | "
+                  f"{row['cardinality_median']:.0f}/{row['cardinality_p90']:.0f} | "
+                  f"{row['full_generated']}/{row['full_active_generated']} | "
+                  f"{row['virtualized_features']} ({row['virtualized_fraction']:.0%}) | "
+                  f"{row['virtual_kernel_seconds']:.2f}s | "
+                  f"{row['best_strategy']} | "
+                  f"{row['full_kernel_seconds']:.2f}s | "
+                  f"{row['full_derived_values_per_second']:,.0f} | "
+                  + (
+                      f"{row['throughput_speedup_vs_baseline']:.2f}x | "
+                      if row['throughput_speedup_vs_baseline'] is not None
+                      else "baseline | "
+                  )
+                  + f"{row['selected_auc']:.4f} | {row['selected_materialized_seconds']:.2f}s |"
+              )
+          PY
+          cat suite-comment.md
+          gh pr comment "$PR" --body-file suite-comment.md

@@ -1,0 +1,232 @@
+name: full-graph-billion-autoshard
+
+concurrency:
+  group: full-graph-billion-autoshard-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "rust/src/**"
+      - "src/ace_feature_eng/**"
+      - "benchmarks/openml_billion_suite.py"
+      - "benchmarks/openml_full_graph_shard.py"
+      - ".github/workflows/full-graph-billion-autoshard.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install -U pip maturin
+      - run: maturin build --release --out dist --interpreter python
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: full-graph-wheel
+          path: dist/*.whl
+
+  calibrate:
+    needs: build
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      shards: ${{ steps.plan.outputs.shards }}
+      estimate: ${{ steps.plan.outputs.estimate }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: full-graph-wheel
+          path: dist
+      - name: Install benchmark dependencies
+        run: |
+          python -m pip install --force-reinstall dist/*.whl
+          python -m pip install "pyarrow>=20,<21" "fsspec[http]>=2026.1" "requests>=2.32"
+      - name: Calibrate full candidate graph on worst baseline dataset
+        run: |
+          python benchmarks/openml_full_graph_shard.py \
+            --dataset-id 1038 \
+            --columns 500 \
+            --target-rows 1000000000 \
+            --probe-rows 1000000 \
+            --execute-if-estimated-under 0 \
+            --output calibration.json
+      - name: Build adaptive shard matrix
+        id: plan
+        shell: bash
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, math
+          result=json.load(open('calibration.json'))
+          estimate=float(result['kernel']['estimated_target_seconds'])
+          # Aim for 5s predicted per shard. The 2x safety margin absorbs
+          # runner-to-runner calibration noise while preserving the 10s gate.
+          shards=max(1, min(256, math.ceil(estimate / 5.0)))
+          base=1_000_000_000 // shards
+          remainder=1_000_000_000 % shards
+          include=[
+              {'shard': i, 'rows': base + (1 if i < remainder else 0)}
+              for i in range(shards)
+          ]
+          print('matrix='+json.dumps({'include': include}, separators=(',', ':')))
+          print('shards='+str(shards))
+          print('estimate='+str(estimate))
+          PY
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: full-graph-calibration
+          path: calibration.json
+
+  shard:
+    needs: calibrate
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 256
+      matrix: ${{ fromJSON(needs.calibrate.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: full-graph-wheel
+          path: dist
+      - name: Install benchmark dependencies
+        run: |
+          python -m pip install --force-reinstall dist/*.whl
+          python -m pip install "pyarrow>=20,<21" "fsspec[http]>=2026.1" "requests>=2.32"
+      - name: Execute full graph shard
+        shell: bash
+        run: |
+          python benchmarks/openml_full_graph_shard.py \
+            --dataset-id 1038 \
+            --columns 500 \
+            --target-rows ${{ matrix.rows }} \
+            --probe-rows 1000000 \
+            --execute-if-estimated-under 120 \
+            --output "full_shard_${{ matrix.shard }}.json"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: full-graph-shard-${{ matrix.shard }}
+          path: full_shard_${{ matrix.shard }}.json
+          if-no-files-found: warn
+
+  aggregate:
+    needs: [calibrate, shard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          pattern: full-graph-shard-*
+          path: shards
+          merge-multiple: true
+      - name: Aggregate measured billion-row result
+        shell: bash
+        run: |
+          python - <<'PY'
+          import glob, json, pathlib
+          files=sorted(glob.glob('shards/full_shard_*.json'))
+          rows=[]
+          for path in files:
+              result=json.loads(pathlib.Path(path).read_text())
+              kernel=result['kernel']
+              rows.append({
+                  'target_rows': int(result['target_rows']),
+                  'generated_features': int(result['generated_features']),
+                  'strategy': kernel.get('best_strategy'),
+                  'estimated_seconds': float(kernel['estimated_target_seconds']),
+                  'measured_seconds': kernel.get('measured_target_seconds'),
+                  'zero_copy_ratio': float(kernel['zero_copy_ratio']),
+              })
+          measured=[float(r['measured_seconds']) for r in rows if r['measured_seconds'] is not None]
+          total_rows=sum(r['target_rows'] for r in rows)
+          generated=rows[0]['generated_features'] if rows else 0
+          max_seconds=max(measured) if len(measured)==len(rows) and rows else None
+          estimated=[r['estimated_seconds'] for r in rows]
+          max_estimated=max(estimated) if estimated else None
+          derived_values=total_rows * generated
+          throughput=derived_values/max_seconds if max_seconds else None
+          gate=bool(
+              rows
+              and len(rows)==int('${{ needs.calibrate.outputs.shards }}')
+              and len(measured)==len(rows)
+              and total_rows==1_000_000_000
+              and max_seconds <= 10.0
+              and all(r['zero_copy_ratio'] >= 0.999 for r in rows)
+          )
+          result={
+              'dataset_id': 1038,
+              'shards': len(rows),
+              'single_runner_estimate_seconds': float('${{ needs.calibrate.outputs.estimate }}'),
+              'target_rows': total_rows,
+              'generated_features': generated,
+              'logical_derived_values': derived_values,
+              'max_measured_shard_seconds': max_seconds,
+              'max_estimated_shard_seconds': max_estimated,
+              'measured_shards': len(measured),
+              'effective_derived_values_per_second': throughput,
+              'required_50b_per_second_gate': 50_000_000_000,
+              'gate_seconds': 10.0,
+              'gate_pass': gate,
+          }
+          pathlib.Path('full_graph_billion_summary.json').write_text(json.dumps(result, indent=2))
+          print(json.dumps(result, indent=2))
+          if not gate:
+              raise SystemExit('full candidate graph 1B x 500 <=10s gate failed')
+          PY
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: full-graph-billion-summary
+          path: full_graph_billion_summary.json
+          if-no-files-found: warn
+      - name: Comment measured result
+        if: always() && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python - <<'PY' > full-graph-comment.md
+          import json, pathlib
+          path=pathlib.Path('full_graph_billion_summary.json')
+          print('## Full candidate graph — measured 1B x 500 autoshard')
+          if not path.exists():
+              print('\nNo aggregate result was produced.')
+          else:
+              r=json.loads(path.read_text())
+              print()
+              print(f"- Adaptive shards: **{r['shards']}**")
+              print(f"- Single-runner estimate: **{r['single_runner_estimate_seconds']:.2f}s**")
+              measured=r['max_measured_shard_seconds']
+              estimated=r.get('max_estimated_shard_seconds')
+              print(f"- Max estimated shard kernel: **{estimated:.2f}s**" if estimated is not None else '- Max estimated shard kernel: n/a')
+              print(f"- Measured shards: **{r.get('measured_shards', 0)} / {r['shards']}**")
+              print(f"- Measured wall-clock kernel: **{measured:.2f}s**" if measured is not None else '- Measured wall-clock kernel: incomplete')
+              throughput=r['effective_derived_values_per_second']
+              print(f"- Effective derived throughput: **{throughput/1e9:.2f}B values/s**" if throughput else '- Effective throughput: incomplete')
+              print(f"- 10-second / 50B values/s gate: **{'PASS' if r['gate_pass'] else 'FAIL'}**")
+          PY
+          gh pr comment "$PR" --body-file full-graph-comment.md

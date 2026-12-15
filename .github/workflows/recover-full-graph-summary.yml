@@ -1,0 +1,47 @@
+name: recover-full-graph-billion-summary
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/recover-full-graph-summary.yml"
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Download measured full-graph summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49672895311             --repo "${{ github.repository }}"             --name full-graph-billion-summary             --dir recovered
+          cat recovered/full_graph_billion_summary.json
+      - name: Publish measured result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python - <<'PY' > recovered-comment.md
+          import json
+          r=json.load(open("recovered/full_graph_billion_summary.json"))
+          print("## Full candidate graph — recovered measured 1B x 500 result")
+          print()
+          print(f"- Adaptive shards: **{r['shards']}**")
+          print(f"- Single-runner estimate: **{r['single_runner_estimate_seconds']:.2f}s**")
+          measured=r.get("max_measured_shard_seconds")
+          print(f"- Max measured shard kernel: **{measured:.3f}s**" if measured is not None else "- Max measured shard kernel: incomplete")
+          throughput=r.get("effective_derived_values_per_second")
+          print(f"- Effective concurrent derived throughput: **{throughput/1e9:.2f}B values/s**" if throughput else "- Effective concurrent throughput: incomplete")
+          print(f"- Logical rows: **{r['target_rows']:,}**")
+          print(f"- Generated features: **{r['generated_features']}**")
+          print(f"- Logical derived values: **{r['logical_derived_values']:,}**")
+          print(f"- 10-second gate: **{'PASS' if r['gate_pass'] else 'FAIL'}**")
+          PY
+          cat recovered-comment.md
+          gh pr comment "$PR" --body-file recovered-comment.md

@@ -111,6 +111,57 @@ def test_preview_encodes_only_micro_sample(monkeypatch):
     assert max(seen) <= 2_048
 
 
+def test_planner_prunes_missing_flags_that_are_constant_on_discovery_data():
+    rng = np.random.default_rng(20261215)
+    X = pd.DataFrame(
+        {
+            f"x{i}": rng.integers(0, 256, size=1200)
+            for i in range(40)
+        }
+    )
+    engineer = AceFeatureEngineer(
+        backend="python",
+        effort="full",
+        quality_filter=False,
+        keep_original=False,
+        max_wait_seconds=None,
+    ).fit(X)
+
+    candidate_ops = [
+        str(spec["operator"])
+        for spec in engineer.candidate_feature_specs_
+    ]
+    assert "signed_log1p" in candidate_ops
+    assert "missing_flag" not in candidate_ops
+    assert engineer.planner_pruned_missing_flags_ == X.shape[1]
+
+
+def test_planner_keeps_missing_flag_when_discovery_data_contains_missingness():
+    x0 = np.arange(400, dtype=float)
+    x0[37] = np.nan
+    X = pd.DataFrame(
+        {
+            "x0": x0,
+            "x1": np.arange(400, dtype=float),
+        }
+    )
+    engineer = AceFeatureEngineer(
+        backend="python",
+        effort="full",
+        quality_filter=False,
+        keep_original=False,
+        max_wait_seconds=None,
+    ).fit(X)
+
+    missing_specs = [
+        spec
+        for spec in engineer.candidate_feature_specs_
+        if str(spec["operator"]) == "missing_flag"
+    ]
+    assert any(spec["inputs"] == [0] for spec in missing_specs)
+    assert not any(spec["inputs"] == [1] for spec in missing_specs)
+
+
 def test_transform_memory_guard_raises_before_materialization():
     from ace_feature_eng import ComputationBudgetExceeded
 
@@ -213,6 +264,9 @@ def test_transform_falls_back_to_chunk_encoding_under_tight_memory(monkeypatch):
         random_state=7,
     )
     engineer.fit(X, y)
+    # Tighten only transform memory after fit so this test isolates the
+    # chunked encoder instead of failing discovery-budget admission.
+    engineer.max_memory_mb = 0.15
 
     calls = {"count": 0}
     original = _reference._matrix_only

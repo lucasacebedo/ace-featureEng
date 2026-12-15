@@ -112,6 +112,22 @@ def test_generic_numeric_names_do_not_generate_arbitrary_pairwise_features():
     assert len(specs) <= AutoConfig.resolve(5910, 64).max_features
 
 
+def test_wide_numeric_planner_preserves_primary_transforms():
+    names = [f"x{i}" for i in range(500)]
+    roles = ["numeric"] * 500
+    uniques = [256] * 500
+    config = AutoConfig.resolve(12_000, 500)
+    specs = plan_feature_specs(names, roles, uniques, rows=12_000)
+
+    assert config.max_features >= 1_000
+    assert sum(spec["operator"] == "signed_log1p" for spec in specs) == 500
+    assert sum(spec["operator"] == "missing_flag" for spec in specs) == 500
+    assert all(
+        spec["operator"] == "signed_log1p"
+        for spec in specs[:500]
+    )
+
+
 def test_matrix_only_matches_full_encoder_for_mixed_frame():
     frame = pd.DataFrame({
         "x": [1.0, 2.0, np.nan],

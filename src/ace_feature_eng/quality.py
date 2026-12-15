@@ -398,6 +398,25 @@ def select_complementary_features(
 
             family = families.get(feature, "")
             repeated_family = family_counts.get(family, 0) if family else 0
+
+            # Do not spend a scarce slot on an effectively identical
+            # transformation of the same source. Keep the duplicate only when
+            # it has a material predictive advantage over every matching
+            # selected representation; this preserves complementarity by
+            # construction instead of relying on a soft penalty.
+            exact_source_duplicate = False
+            if max_corr >= 0.95 and feature_inputs:
+                for chosen in selected:
+                    if (
+                        feature_inputs == inputs.get(chosen, frozenset())
+                        and family == families.get(chosen, "")
+                        and static_score(feature) <= static_score(chosen) + 0.02
+                    ):
+                        exact_source_duplicate = True
+                        break
+            if exact_source_duplicate:
+                continue
+
             near_duplicate_penalty = 0.35 if max_corr >= 0.95 else 0.0
             score = (
                 static_score(feature)

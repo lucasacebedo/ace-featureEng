@@ -39,6 +39,7 @@ pub fn estimate_cross(
     }
 }
 
+#[allow(dead_code)]
 pub fn estimated_compute_cost(rows: usize, depth: usize, cardinality: usize) -> f64 {
     let row_cost = (rows.max(1) as f64).ln_1p();
     let cardinality_cost = (cardinality.max(1) as f64).log2().max(1.0);
