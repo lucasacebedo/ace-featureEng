@@ -6,7 +6,7 @@
 //! to their union. Values are stored as f32 to bound research-state memory.
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct HeapEntry {
@@ -28,7 +28,53 @@ impl PartialOrd for HeapEntry {
     }
 }
 
+#[inline]
+fn next_random(state: &mut u64) -> u64 {
+    *state = splitmix64(*state);
+    *state
+}
+
+fn uniform_below(state: &mut u64, upper: u64) -> u64 {
+    debug_assert!(upper > 0);
+    // Rejection removes modulo bias. For the <=1B row ranges targeted here,
+    // rejection is extremely rare.
+    let zone = u64::MAX - (u64::MAX % upper);
+    loop {
+        let value = next_random(state);
+        if value < zone {
+            return value % upper;
+        }
+    }
+}
+
+/// Floyd's exact sampling-without-replacement algorithm.
+///
+/// Generates K unique row ordinals from [0, rows) in O(K) expected time and
+/// O(K) memory. This is the preferred path when the data source can push a
+/// row-id/key predicate instead of forcing a full stream scan.
+pub fn uniform_sample_indices(rows: u64, capacity: usize, seed: u64) -> Vec<u64> {
+    if rows == 0 || capacity == 0 {
+        return Vec::new();
+    }
+    let take = capacity.min(rows as usize);
+    let start = rows - take as u64;
+    let mut selected = HashSet::with_capacity(take.saturating_mul(2));
+    let mut state = seed;
+
+    for j in start..rows {
+        let candidate = uniform_below(&mut state, j + 1);
+        if !selected.insert(candidate) {
+            selected.insert(j);
+        }
+    }
+
+    let mut output = selected.into_iter().collect::<Vec<_>>();
+    output.sort_unstable();
+    output
+}
+
 #[derive(Clone, Debug)]
+pub struct PriorityReservoir {#[derive(Clone, Debug)]
 pub struct PriorityReservoir {
     pub capacity: usize,
     pub columns: usize,
@@ -190,6 +236,16 @@ pub fn merge(
 #[cfg(test)]
 mod tests {
     use super::{from_matrix, merge};
+
+    #[test]
+    fn floyd_sample_is_unique_bounded_and_deterministic() {
+        let first = super::uniform_sample_indices(1_000_000_000, 16_384, 20261215);
+        let second = super::uniform_sample_indices(1_000_000_000, 16_384, 20261215);
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 16_384);
+        assert!(first.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(first.iter().all(|&index| index < 1_000_000_000));
+    }
 
     #[test]
     fn partition_merge_matches_union_priority_selection() {

@@ -105,6 +105,17 @@ fn feature_stats_cpu(
 }
 
 #[pyfunction]
+#[pyo3(signature = (rows, capacity = 16384, seed = 20261215))]
+fn uniform_sample_indices<'py>(
+    py: Python<'py>,
+    rows: u64,
+    capacity: usize,
+    seed: u64,
+) -> Bound<'py, PyArray1<u64>> {
+    reservoir::uniform_sample_indices(rows, capacity, seed).into_pyarray(py)
+}
+
+#[pyfunction]
 #[pyo3(signature = (x, capacity = 16384, row_offset = 0, seed = 20261215))]
 fn priority_reservoir_cpu<'py>(
     py: Python<'py>,
@@ -321,6 +332,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(plan_feature_specs, module)?)?;
     module.add_function(wrap_pyfunction!(sufficient_stats_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(feature_stats_cpu, module)?)?;
+    module.add_function(wrap_pyfunction!(uniform_sample_indices, module)?)?;
     module.add_function(wrap_pyfunction!(priority_reservoir_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(merge_priority_reservoir, module)?)?;
     module.add_function(wrap_pyfunction!(transform_cpu, module)?)?;
