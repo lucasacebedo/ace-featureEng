@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
-    Int8Array, LargeStringArray, RecordBatch, RecordBatchReader, StringArray, UInt16Array,
-    UInt32Array, UInt64Array, UInt8Array,
+    Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+    Int64Array, LargeStringArray, RecordBatch, RecordBatchReader, StringArray, UInt8Array,
+    UInt16Array, UInt32Array, UInt64Array,
 };
 use arrow_cast::cast;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -25,7 +25,6 @@ use crate::types::{FeatureSpec, Operator};
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 const CODE_MASK: u64 = (1_u64 << 52) - 1;
-
 
 enum ColumnView<'a> {
     F64(&'a Float64Array),
@@ -767,12 +766,8 @@ fn kernel_checksum_ordered_batch(
             cpu::checksum_compiled_accessor(batch.num_rows(), fused_program, &value_at)
         }
     };
-    let temporal = temporal::checksum_accessor(
-        batch.num_rows(),
-        groups,
-        selected_temporal,
-        &value_at,
-    );
+    let temporal =
+        temporal::checksum_accessor(batch.num_rows(), groups, selected_temporal, &value_at);
     Ok(std::hint::black_box(regular + temporal))
 }
 
@@ -801,9 +796,7 @@ fn replay_kernel_batches(
             let mut offset = 0usize;
             while offset < batch.num_rows() && processed < target_rows {
                 let remaining = (target_rows - processed) as usize;
-                let take = batch_rows
-                    .min(batch.num_rows() - offset)
-                    .min(remaining);
+                let take = batch_rows.min(batch.num_rows() - offset).min(remaining);
                 if take == 0 {
                     break;
                 }
@@ -1157,8 +1150,7 @@ pub fn benchmark_arrow_kernel(
         probe_seconds: best_seconds,
         rows_per_second: best_rows_per_second,
         derived_values_per_second: best_rows_per_second * generated_features as f64,
-        active_derived_values_per_second:
-            best_rows_per_second * active_generated_features as f64,
+        active_derived_values_per_second: best_rows_per_second * active_generated_features as f64,
         effective_target_cells_per_second: best_rows_per_second * target_columns as f64,
         estimated_target_seconds,
         measured_target_seconds,

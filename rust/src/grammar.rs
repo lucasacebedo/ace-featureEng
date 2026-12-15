@@ -206,7 +206,6 @@ pub fn plan(
     candidates
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +227,11 @@ mod tests {
             .count();
         assert_eq!(shape_count, 500);
         assert_eq!(missing_count, 500);
-        assert!(specs.iter().take(500).all(|spec| spec.operator == Operator::SignedLog1p));
+        assert!(
+            specs
+                .iter()
+                .take(500)
+                .all(|spec| spec.operator == Operator::SignedLog1p)
+        );
     }
 }

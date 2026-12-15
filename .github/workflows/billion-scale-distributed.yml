@@ -170,4 +170,9 @@ jobs:
           print('- Each shard executes real Arrow buffers with the same validated full/96 FeatureGraph; no 1B-row dataset is materialized.')
           PY
           gh pr comment "$PR" --body-file distributed-comment.md
-          test "$(python -c "import json; print('1' if json.load(open('billion_distributed.json'))['gate_pass'] else '0')")" = "1"
+          python - <<'PY'
+          import json
+          result=json.load(open("billion_distributed.json"))
+          if not result["gate_pass"]:
+              raise SystemExit("distributed 10-second gate failed")
+          PY

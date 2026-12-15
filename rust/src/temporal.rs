@@ -223,11 +223,7 @@ where
             let mut metrics = [0.0_f64; TEMPORAL_METRIC_COUNT];
             let mut checksum = 0.0_f64;
             for row in 0..rows {
-                group_metrics(
-                    &group.inputs,
-                    |input| value_at(input, row),
-                    &mut metrics,
-                );
+                group_metrics(&group.inputs, |input| value_at(input, row), &mut metrics);
                 for (metric_index, value) in metrics.iter().copied().enumerate() {
                     let global = start + metric_index;
                     if selected[global] && value.is_finite() {
@@ -302,22 +298,13 @@ mod tests {
 
     #[test]
     fn checksum_accessor_only_consumes_selected_temporal_outputs() {
-        let columns = [
-            vec![1.0, 2.0],
-            vec![2.0, 3.0],
-            vec![3.0, 4.0],
-        ];
+        let columns = [vec![1.0, 2.0], vec![2.0, 3.0], vec![3.0, 4.0]];
         let groups = [TemporalGroupSpec {
             name: "x".into(),
             inputs: vec![0, 1, 2],
             periods: vec![3, 2, 1],
         }];
-        let checksum = checksum_accessor(
-            2,
-            &groups,
-            &[0, 2],
-            |column, row| columns[column][row],
-        );
+        let checksum = checksum_accessor(2, &groups, &[0, 2], |column, row| columns[column][row]);
         assert!(checksum.is_finite());
         assert_ne!(checksum, 0.0);
     }

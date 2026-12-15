@@ -25,9 +25,9 @@ pub(crate) fn signed_log1p_fast(value: f64) -> f64 {
     }
     let abs = value.abs();
     if abs <= INTEGER_LUT_LIMIT as f64 {
-        let rounded = abs.round();
-        if (abs - rounded).abs() <= f64::EPSILON * abs.max(1.0) * 4.0 {
-            let mapped = signed_log_lut()[rounded as usize];
+        let index = abs as usize;
+        if abs == index as f64 {
+            let mapped = signed_log_lut()[index];
             return value.signum() * mapped;
         }
     }
@@ -335,11 +335,7 @@ where
         .collect()
 }
 
-pub fn checksum_accessor<F>(
-    rows: usize,
-    specs: &[FeatureSpec],
-    value_at: F,
-) -> f64
+pub fn checksum_accessor<F>(rows: usize, specs: &[FeatureSpec], value_at: F) -> f64
 where
     F: Fn(usize, usize) -> f64 + Sync,
 {
@@ -489,8 +485,7 @@ pub fn compile_checksum_program(specs: &[FeatureSpec]) -> FusedChecksumProgram {
         let weights = grouped
             .entry(spec.inputs.clone())
             .or_insert([0.0; OPERATOR_COUNT]);
-        weights[operator_index(spec.operator)] +=
-            1.0e-18 * (feature_index as f64 + 1.0);
+        weights[operator_index(spec.operator)] += 1.0e-18 * (feature_index as f64 + 1.0);
     }
     let groups = grouped
         .into_iter()
@@ -537,10 +532,7 @@ fn compute_loaded(operator: Operator, values: &[f64]) -> f64 {
             }
             let numerator = values[0];
             let denominator = values[1];
-            if !numerator.is_finite()
-                || !denominator.is_finite()
-                || denominator.abs() <= EPS
-            {
+            if !numerator.is_finite() || !denominator.is_finite() || denominator.abs() <= EPS {
                 f64::NAN
             } else {
                 numerator / denominator
@@ -674,10 +666,7 @@ fn compute_loaded(operator: Operator, values: &[f64]) -> f64 {
                 f64::NAN
             }
         }
-        Operator::SignedLog1p => values
-            .first()
-            .copied()
-            .map_or(f64::NAN, signed_log1p_fast),
+        Operator::SignedLog1p => values.first().copied().map_or(f64::NAN, signed_log1p_fast),
         Operator::PositiveFlag => values
             .first()
             .copied()
@@ -686,9 +675,7 @@ fn compute_loaded(operator: Operator, values: &[f64]) -> f64 {
             .first()
             .copied()
             .map_or(1.0, |value| f64::from(!value.is_finite())),
-        Operator::RecencyBucket => {
-            bucket(values.first().copied().unwrap_or(f64::NAN), 8) as f64
-        }
+        Operator::RecencyBucket => bucket(values.first().copied().unwrap_or(f64::NAN), 8) as f64,
         Operator::SeverityBucket => {
             let value = values.first().copied().unwrap_or(f64::NAN);
             if value.is_finite() {
@@ -763,11 +750,7 @@ where
         .sum()
 }
 
-pub fn checksum_accessor_fused<F>(
-    rows: usize,
-    specs: &[FeatureSpec],
-    value_at: F,
-) -> f64
+pub fn checksum_accessor_fused<F>(rows: usize, specs: &[FeatureSpec], value_at: F) -> f64
 where
     F: Fn(usize, usize) -> f64 + Sync,
 {
