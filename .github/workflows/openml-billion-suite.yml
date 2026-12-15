@@ -68,7 +68,7 @@ jobs:
       - name: Install benchmark dependencies
         run: |
           python -m pip install --force-reinstall dist/*.whl
-          python -m pip install "openml>=0.15,<1" "pyarrow>=20,<21" "fsspec>=2026.1" "requests>=2.32"
+          python -m pip install "openml>=0.15,<1" "pyarrow>=20,<21" "fsspec[http]>=2026.1" "requests>=2.32"
       - name: Run real OpenML billion-scale benchmark
         id: benchmark
         continue-on-error: true
