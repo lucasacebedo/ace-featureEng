@@ -161,6 +161,43 @@ pub fn transform(data: &[f64], rows: usize, cols: usize, groups: &[TemporalGroup
     out
 }
 
+pub fn transform_accessor<F>(
+    rows: usize,
+    groups: &[TemporalGroupSpec],
+    value_at: F,
+) -> Vec<Vec<f64>>
+where
+    F: Fn(usize, usize) -> f64 + Sync,
+{
+    if rows == 0 || groups.is_empty() {
+        return Vec::new();
+    }
+    let mut output = vec![vec![0.0_f64; rows]; groups.len() * TEMPORAL_METRIC_COUNT];
+    output
+        .par_chunks_mut(TEMPORAL_METRIC_COUNT)
+        .zip(groups.par_iter())
+        .for_each(|(group_output, group)| {
+            let mut metrics = [0.0_f64; TEMPORAL_METRIC_COUNT];
+            let mut output_iters = group_output
+                .iter_mut()
+                .map(|column| column.iter_mut())
+                .collect::<Vec<_>>();
+            for row in 0..rows {
+                group_metrics(
+                    &group.inputs,
+                    |input| value_at(input, row),
+                    &mut metrics,
+                );
+                for (iterator, value) in output_iters.iter_mut().zip(metrics) {
+                    if let Some(slot) = iterator.next() {
+                        *slot = value;
+                    }
+                }
+            }
+        });
+    output
+}
+
 pub fn transform_columns(
     columns: &[Vec<f64>],
     rows: usize,

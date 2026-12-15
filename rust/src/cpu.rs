@@ -239,6 +239,26 @@ pub fn transform(data: &[f64], rows: usize, cols: usize, specs: &[FeatureSpec]) 
     output
 }
 
+pub fn transform_accessor<F>(
+    rows: usize,
+    specs: &[FeatureSpec],
+    value_at: F,
+) -> Vec<Vec<f64>>
+where
+    F: Fn(usize, usize) -> f64 + Sync,
+{
+    specs
+        .par_iter()
+        .map(|spec| {
+            let mut output = Vec::with_capacity(rows);
+            for row in 0..rows {
+                output.push(compute(spec, |column| value_at(column, row)));
+            }
+            output
+        })
+        .collect()
+}
+
 pub fn transform_columns(
     columns: &[Vec<f64>],
     rows: usize,

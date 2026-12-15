@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Float64Array, RecordBatch, RecordBatchReader, StringArray,
+    Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
+    Int8Array, RecordBatch, RecordBatchReader, StringArray, UInt16Array, UInt32Array, UInt64Array,
+    UInt8Array,
 };
 use arrow_cast::cast;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -22,6 +24,98 @@ use crate::types::FeatureSpec;
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 const CODE_MASK: u64 = (1_u64 << 52) - 1;
+
+
+enum ColumnView<'a> {
+    F64(&'a Float64Array),
+    F32(&'a Float32Array),
+    I64(&'a Int64Array),
+    I32(&'a Int32Array),
+    I16(&'a Int16Array),
+    I8(&'a Int8Array),
+    U64(&'a UInt64Array),
+    U32(&'a UInt32Array),
+    U16(&'a UInt16Array),
+    U8(&'a UInt8Array),
+    Bool(&'a BooleanArray),
+    Owned(Vec<f64>),
+}
+
+impl ColumnView<'_> {
+    #[inline]
+    fn value(&self, row: usize) -> f64 {
+        match self {
+            Self::F64(values) => {
+                if values.is_null(row) { f64::NAN } else { values.value(row) }
+            }
+            Self::F32(values) => {
+                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+            }
+            Self::I64(values) => {
+                if values.is_null(row) { f64::NAN } else { values.value(row) as f64 }
+            }
+            Self::I32(values) => {
+                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+            }
+            Self::I16(values) => {
+                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+            }
+            Self::I8(values) => {
+                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+            }
+            Self::U64(values) => {
+                if values.is_null(row) { f64::NAN } else { values.value(row) as f64 }
+            }
+            Self::U32(values) => {
+                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+            }
+            Self::U16(values) => {
+                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+            }
+            Self::U8(values) => {
+                if values.is_null(row) { f64::NAN } else { f64::from(values.value(row)) }
+            }
+            Self::Bool(values) => {
+                if values.is_null(row) {
+                    f64::NAN
+                } else if values.value(row) {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::Owned(values) => values.get(row).copied().unwrap_or(f64::NAN),
+        }
+    }
+
+    fn is_zero_copy(&self) -> bool {
+        !matches!(self, Self::Owned(_))
+    }
+}
+
+fn column_view(array: &ArrayRef) -> Result<ColumnView<'_>, String> {
+    macro_rules! primitive {
+        ($ty:ty, $variant:ident) => {
+            if let Some(values) = array.as_any().downcast_ref::<$ty>() {
+                return Ok(ColumnView::$variant(values));
+            }
+        };
+    }
+    primitive!(Float64Array, F64);
+    primitive!(Float32Array, F32);
+    primitive!(Int64Array, I64);
+    primitive!(Int32Array, I32);
+    primitive!(Int16Array, I16);
+    primitive!(Int8Array, I8);
+    primitive!(UInt64Array, U64);
+    primitive!(UInt32Array, U32);
+    primitive!(UInt16Array, U16);
+    primitive!(UInt8Array, U8);
+    if let Some(values) = array.as_any().downcast_ref::<BooleanArray>() {
+        return Ok(ColumnView::Bool(values));
+    }
+    Ok(ColumnView::Owned(array_to_f64(array)?))
+}
 
 #[derive(Debug, Deserialize)]
 struct RecipePayload {
@@ -170,36 +264,43 @@ fn required_inputs(specs: &[FeatureSpec], groups: &[TemporalGroupSpec]) -> Vec<u
         .collect()
 }
 
-fn encode_required_columns(
-    batch: &RecordBatch,
+fn required_column_views<'a>(
+    batch: &'a RecordBatch,
     input_width: usize,
     required: &[usize],
-) -> Result<Vec<Vec<f64>>, String> {
-    let mut columns = vec![Vec::new(); input_width];
+) -> Result<Vec<Option<ColumnView<'a>>>, String> {
+    let mut columns: Vec<Option<ColumnView<'a>>> =
+        std::iter::repeat_with(|| None).take(input_width).collect();
     for &index in required {
         let array = batch
             .columns()
             .get(index)
             .ok_or_else(|| format!("Feature input index {index} is out of bounds"))?;
-        columns[index] = array_to_f64(array)?;
+        columns[index] = Some(column_view(array)?);
     }
     Ok(columns)
 }
 
 fn generated_columns(
-    columns: &[Vec<f64>],
+    columns: &[Option<ColumnView<'_>>],
     rows: usize,
     specs: &[FeatureSpec],
     groups: &[TemporalGroupSpec],
     selected_temporal: &[usize],
 ) -> Result<Vec<ArrayRef>, String> {
-    let mut output: Vec<ArrayRef> = cpu::transform_columns(columns, rows, specs)
+    let value_at = |column: usize, row: usize| {
+        columns
+            .get(column)
+            .and_then(Option::as_ref)
+            .map_or(f64::NAN, |values| values.value(row))
+    };
+    let mut output: Vec<ArrayRef> = cpu::transform_accessor(rows, specs, &value_at)
         .into_iter()
         .map(|values| Arc::new(Float64Array::from(values)) as ArrayRef)
         .collect();
 
     if !groups.is_empty() && !selected_temporal.is_empty() {
-        let temporal = temporal::transform_columns(columns, rows, groups);
+        let temporal = temporal::transform_accessor(rows, groups, &value_at);
         for &index in selected_temporal {
             let values = temporal
                 .get(index)
@@ -237,7 +338,7 @@ fn transform_ordered_batch(
     keep_original: bool,
 ) -> Result<RecordBatch, String> {
     let required = required_inputs(specs, groups);
-    let columns = encode_required_columns(batch, batch.num_columns(), &required)?;
+    let columns = required_column_views(batch, batch.num_columns(), &required)?;
     let mut arrays: Vec<ArrayRef> = if keep_original {
         batch.columns().to_vec()
     } else {
