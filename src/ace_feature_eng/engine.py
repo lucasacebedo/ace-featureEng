@@ -1015,6 +1015,147 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         for batch in batches:
             yield self.transform_arrow(batch)
 
+    def virtual_feature_graph(
+        self,
+        *,
+        target_rows: int | None = None,
+        candidate_graph: bool = True,
+        dictionary_limit: int = 4096,
+    ) -> dict[str, Any]:
+        """Compile a late-materialized execution view without allocating outputs."""
+        from .virtual import compile_virtual_graph
+
+        if not hasattr(self, "feature_specs_"):
+            raise RuntimeError(
+                "AceFeatureEngineer must be fitted before compiling a virtual graph"
+            )
+        specs = (
+            list(getattr(self, "candidate_feature_specs_", ()) or ())
+            if candidate_graph
+            else list(self.feature_specs_)
+        )
+        if not specs:
+            specs = list(self.feature_specs_)
+        graph = compile_virtual_graph(
+            specs,
+            unique_counts=getattr(self, "unique_counts_", ()),
+            source_columns=int(self.n_features_in_),
+            dictionary_limit=int(dictionary_limit),
+        )
+        result = graph.as_dict(target_rows=target_rows)
+        result["candidate_graph"] = bool(candidate_graph)
+        result["materialized"] = False
+        return result
+
+    def benchmark_virtual_candidate_kernel_arrow(
+        self,
+        table: Any,
+        *,
+        target_rows: int = 1_000_000_000,
+        target_columns: int = 500,
+        probe_rows: int = 1_000_000,
+        execute_if_estimated_under: float = 10.0,
+        dictionary_limit: int = 4096,
+    ) -> dict[str, Any]:
+        """Benchmark only candidate work that cannot be eliminated algebraically.
+
+        Identity and strictly monotonic unary transforms remain symbolic during
+        rank-based discovery. They are materialized only if they survive
+        selection or a downstream consumer explicitly requests their values.
+        """
+        from .virtual import compile_virtual_graph
+
+        if _native is None or not hasattr(_native, "benchmark_arrow_kernel"):
+            raise RuntimeError(
+                "Virtual candidate benchmarking requires the compiled "
+                "ace-featureEng Rust extension"
+            )
+        specs = list(
+            getattr(self, "candidate_feature_specs_", self.feature_specs_)
+        )
+        groups = list(
+            getattr(self, "candidate_temporal_groups_", self.temporal_groups_)
+        )
+        selected_temporal = list(
+            getattr(
+                self,
+                "candidate_temporal_output_indices_",
+                self.temporal_output_indices_,
+            )
+        )
+        graph = compile_virtual_graph(
+            specs,
+            unique_counts=getattr(self, "unique_counts_", ()),
+            source_columns=int(self.n_features_in_),
+            dictionary_limit=int(dictionary_limit),
+        )
+        physical_specs = [
+            specs[index] for index in graph.physical_discovery_indices
+        ]
+        all_temporal_names = temporal_feature_names(groups)
+        temporal_names = [
+            all_temporal_names[index]
+            for index in selected_temporal
+            if 0 <= index < len(all_temporal_names)
+        ]
+        generated_names = [
+            str(spec["name"]) for spec in physical_specs
+        ] + temporal_names
+
+        graph_info = graph.as_dict(target_rows=int(target_rows))
+        logical_generated = len(specs) + len(selected_temporal)
+        physical_generated = len(physical_specs) + len(selected_temporal)
+
+        if physical_generated == 0:
+            return {
+                "backend": "virtual-feature-graph",
+                "target_shape": [int(target_rows), int(target_columns)],
+                "candidate_graph": True,
+                "materialized_target": False,
+                "materialized_derived_output": False,
+                "estimated_target_seconds": 0.0,
+                "measured_target_seconds": 0.0,
+                "logical_generated_features": logical_generated,
+                "physical_generated_features": 0,
+                "virtualized_features": graph_info["virtualized_features"],
+                "virtualized_fraction": graph_info["virtualized_fraction"],
+                "virtual_graph": graph_info,
+            }
+
+        recipe = json.dumps(
+            {
+                "expected_names": [
+                    str(name) for name in self.feature_names_in_
+                ],
+                "specs": physical_specs,
+                "groups": [group.as_dict() for group in groups],
+                "selected_temporal": selected_temporal,
+                "generated_names": generated_names,
+                "keep_original": False,
+            }
+        )
+        result = json.loads(
+            _native.benchmark_arrow_kernel(
+                table,
+                recipe,
+                int(target_rows),
+                int(target_columns),
+                int(probe_rows),
+                float(execute_if_estimated_under),
+            )
+        )
+        result["backend"] = "virtual-feature-graph"
+        result["target_shape"] = [int(target_rows), int(target_columns)]
+        result["candidate_graph"] = True
+        result["materialized_target"] = False
+        result["materialized_derived_output"] = False
+        result["logical_generated_features"] = logical_generated
+        result["physical_generated_features"] = physical_generated
+        result["virtualized_features"] = graph_info["virtualized_features"]
+        result["virtualized_fraction"] = graph_info["virtualized_fraction"]
+        result["virtual_graph"] = graph_info
+        return result
+
     def benchmark_candidate_kernel_arrow(
         self,
         table: Any,

@@ -147,6 +147,8 @@ jobs:
               r=json.loads(pathlib.Path(file).read_text())
               full=r['full_graph']['kernel']
               selected=r['selected_graph']
+              virtual=r['full_graph'].get('virtual_kernel', {})
+              virtual_plan=r['full_graph'].get('virtual_plan', {})
               dataset_id=int(r['source']['dataset_id'])
               dvps=float(full['derived_values_per_second'])
               rows.append({
@@ -168,6 +170,10 @@ jobs:
                       else None
                   ),
                   'best_strategy': full.get('best_strategy', 'feature_parallel'),
+                  'virtualized_fraction': float(virtual_plan.get('virtualized_fraction', 0.0)),
+                  'virtualized_features': int(virtual_plan.get('virtualized_features', 0)),
+                  'virtual_physical_features': int(virtual_plan.get('physical_discovery_features', full['generated_features'])),
+                  'virtual_kernel_seconds': float(virtual.get('estimated_target_seconds', full['estimated_target_seconds'])),
                   'required_inputs': int(full['required_input_columns']),
                   'zero_copy_ratio': float(full['zero_copy_ratio']),
                   'selected_auc': float(selected['auc']),
@@ -178,6 +184,7 @@ jobs:
 
           full_seconds=[r['full_kernel_seconds'] for r in rows]
           materialized=[r['selected_materialized_seconds'] for r in rows]
+          virtual_seconds=[r['virtual_kernel_seconds'] for r in rows]
           speedups=[
               r['throughput_speedup_vs_baseline']
               for r in rows
@@ -190,6 +197,11 @@ jobs:
               'median_full_kernel_seconds': statistics.median(full_seconds) if rows else None,
               'worst_full_kernel_seconds': max(full_seconds) if rows else None,
               'median_selected_materialized_seconds': statistics.median(materialized) if rows else None,
+              'median_virtual_kernel_seconds': statistics.median(virtual_seconds) if rows else None,
+              'worst_virtual_kernel_seconds': max(virtual_seconds) if rows else None,
+              'median_virtualized_fraction': statistics.median(
+                  [r['virtualized_fraction'] for r in rows]
+              ) if rows else None,
               'median_throughput_speedup_vs_baseline': statistics.median(speedups) if speedups else None,
               'datasets_full_graph_under_10s': sum(r['full_kernel_seconds'] <= 10.0 for r in rows),
               'datasets_auc_above_random': sum(r['selected_auc'] > 0.505 for r in rows),
@@ -221,6 +233,9 @@ jobs:
           print(f"- Completed: **{r['datasets_completed']} / {r['target_datasets']}**")
           print(f"- Median full-candidate kernel estimate: **{r['median_full_kernel_seconds']:.2f}s**")
           print(f"- Worst full-candidate kernel estimate: **{r['worst_full_kernel_seconds']:.2f}s**")
+          print(f"- Median virtual-discovery kernel estimate: **{r['median_virtual_kernel_seconds']:.2f}s**")
+          print(f"- Worst virtual-discovery kernel estimate: **{r['worst_virtual_kernel_seconds']:.2f}s**")
+          print(f"- Median graph virtualized: **{r['median_virtualized_fraction']:.1%}**")
           median_speedup=r['median_throughput_speedup_vs_baseline']
           if median_speedup is None:
               print("- Median throughput improvement vs first baseline: **n/a**")
@@ -230,15 +245,17 @@ jobs:
           print(f"- Selected AUC >0.505: **{r['datasets_auc_above_random']} / 7**")
           print(f"- All zero-copy: **{r['all_zero_copy']}**")
           print()
-          print('| OpenML | Dataset | Card med/p90 | Full/active | Folded | Strategy | Inputs | Full 1B | Derived/s | vs baseline | AUC | Selected materialized |')
-          print('|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|')
+          print('| OpenML | Dataset | Card med/p90 | Full/active | Virtual | Virtual 1B | Strategy | Full 1B | Derived/s | vs baseline | AUC | Selected materialized |')
+          print('|---:|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|')
           for row in r['rows']:
               print(
                   f"| {row['dataset_id']} | {row['name']} | "
                   f"{row['cardinality_median']:.0f}/{row['cardinality_p90']:.0f} | "
                   f"{row['full_generated']}/{row['full_active_generated']} | "
-                  f"{row['constant_folded']} | {row['best_strategy']} | "
-                  f"{row['required_inputs']} | {row['full_kernel_seconds']:.2f}s | "
+                  f"{row['virtualized_features']} ({row['virtualized_fraction']:.0%}) | "
+                  f"{row['virtual_kernel_seconds']:.2f}s | "
+                  f"{row['best_strategy']} | "
+                  f"{row['full_kernel_seconds']:.2f}s | "
                   f"{row['full_derived_values_per_second']:,.0f} | "
                   + (
                       f"{row['throughput_speedup_vs_baseline']:.2f}x | "

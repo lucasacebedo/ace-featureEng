@@ -300,7 +300,15 @@ def _read_projected_replay_block(
                 columns,
                 physical_rows,
             )
-        parquet = pq.ParquetFile(handle)
+        try:
+            parquet = pq.ParquetFile(handle)
+        except (pa.ArrowInvalid, OSError):
+            return _read_arff_projected_replay_block(
+                dataset_id,
+                metadata,
+                columns,
+                physical_rows,
+            )
         arrow_schema = parquet.schema_arrow
         schema_names = arrow_schema.names
         numeric = _numeric_feature_names(arrow_schema, target)
@@ -517,6 +525,17 @@ def benchmark_dataset(args: argparse.Namespace) -> dict[str, Any]:
         probe_rows=args.probe_rows,
         execute_if_estimated_under=args.execute_if_estimated_under,
     )
+    virtual_plan = full.virtual_feature_graph(
+        target_rows=args.target_rows,
+        candidate_graph=True,
+    )
+    virtual_kernel = full.benchmark_virtual_candidate_kernel_arrow(
+        table,
+        target_rows=args.target_rows,
+        target_columns=args.columns,
+        probe_rows=args.probe_rows,
+        execute_if_estimated_under=args.execute_if_estimated_under,
+    )
 
     t0 = time.perf_counter()
     selected, auc = _build_selected_graph(frame, y_fit, args.seed)
@@ -566,6 +585,8 @@ def benchmark_dataset(args: argparse.Namespace) -> dict[str, Any]:
                 }
             ),
             "kernel": full_kernel,
+            "virtual_plan": virtual_plan,
+            "virtual_kernel": virtual_kernel,
         },
         "selected_graph": {
             "fit_seconds": selected_fit_seconds,
@@ -610,6 +631,10 @@ def main() -> int:
         "full_kernel_derived_values_per_second": result["full_graph"]["kernel"]["derived_values_per_second"],
         "full_kernel_active_derived_values_per_second": result["full_graph"]["kernel"].get("active_derived_values_per_second"),
         "full_kernel_strategy": result["full_graph"]["kernel"].get("best_strategy"),
+        "virtualized_fraction": result["full_graph"]["virtual_plan"]["virtualized_fraction"],
+        "virtualized_features": result["full_graph"]["virtual_plan"]["virtualized_features"],
+        "virtual_physical_features": result["full_graph"]["virtual_plan"]["physical_discovery_features"],
+        "virtual_kernel_estimated_seconds": result["full_graph"]["virtual_kernel"]["estimated_target_seconds"],
         "full_active_generated": result["full_graph"]["kernel"].get("active_generated_features"),
         "full_constant_folded": result["full_graph"]["kernel"].get("constant_folded_features"),
         "selected_auc": result["selected_graph"]["auc"],

@@ -76,8 +76,9 @@ jobs:
           import json, math
           result=json.load(open('calibration.json'))
           estimate=float(result['kernel']['estimated_target_seconds'])
-          # Aim for 7.5s predicted per shard, leaving 25% headroom for the 10s gate.
-          shards=max(1, min(256, math.ceil(estimate / 7.5)))
+          # Aim for 5s predicted per shard. The 2x safety margin absorbs
+          # runner-to-runner calibration noise while preserving the 10s gate.
+          shards=max(1, min(256, math.ceil(estimate / 5.0)))
           base=1_000_000_000 // shards
           remainder=1_000_000_000 % shards
           include=[
@@ -122,7 +123,7 @@ jobs:
             --columns 500 \
             --target-rows ${{ matrix.rows }} \
             --probe-rows 1000000 \
-            --execute-if-estimated-under 12 \
+            --execute-if-estimated-under 120 \
             --output "full_shard_${{ matrix.shard }}.json"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -163,6 +164,8 @@ jobs:
           total_rows=sum(r['target_rows'] for r in rows)
           generated=rows[0]['generated_features'] if rows else 0
           max_seconds=max(measured) if len(measured)==len(rows) and rows else None
+          estimated=[r['estimated_seconds'] for r in rows]
+          max_estimated=max(estimated) if estimated else None
           derived_values=total_rows * generated
           throughput=derived_values/max_seconds if max_seconds else None
           gate=bool(
@@ -181,6 +184,8 @@ jobs:
               'generated_features': generated,
               'logical_derived_values': derived_values,
               'max_measured_shard_seconds': max_seconds,
+              'max_estimated_shard_seconds': max_estimated,
+              'measured_shards': len(measured),
               'effective_derived_values_per_second': throughput,
               'required_50b_per_second_gate': 50_000_000_000,
               'gate_seconds': 10.0,
@@ -216,6 +221,9 @@ jobs:
               print(f"- Adaptive shards: **{r['shards']}**")
               print(f"- Single-runner estimate: **{r['single_runner_estimate_seconds']:.2f}s**")
               measured=r['max_measured_shard_seconds']
+              estimated=r.get('max_estimated_shard_seconds')
+              print(f"- Max estimated shard kernel: **{estimated:.2f}s**" if estimated is not None else '- Max estimated shard kernel: n/a')
+              print(f"- Measured shards: **{r.get('measured_shards', 0)} / {r['shards']}**")
               print(f"- Measured wall-clock kernel: **{measured:.2f}s**" if measured is not None else '- Measured wall-clock kernel: incomplete')
               throughput=r['effective_derived_values_per_second']
               print(f"- Effective derived throughput: **{throughput/1e9:.2f}B values/s**" if throughput else '- Effective throughput: incomplete')

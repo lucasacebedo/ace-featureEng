@@ -1707,8 +1707,7 @@ mod tests {
             ),
             (
                 "f64",
-                Arc::new(Float64Array::from(vec![-3.0, -1.0, 0.0, 2.0, 8.0]))
-                    as ArrayRef,
+                Arc::new(Float64Array::from(vec![-3.0, -1.0, 0.0, 2.0, 8.0])) as ArrayRef,
             ),
         ])
         .unwrap();
