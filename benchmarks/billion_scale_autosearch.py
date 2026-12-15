@@ -25,7 +25,8 @@ import pyarrow as pa
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import LabelEncoder
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import LabelEncoder, StandardScaler
 
 from ace_feature_eng import AceFeatureEngineer, __version__
 
@@ -74,24 +75,93 @@ def binary_subset(
     return Xb, yb
 
 
-def quality_auc(
+def _auc_model(
+    train: np.ndarray,
+    test: np.ndarray,
+    y_train: np.ndarray,
+    y_test: np.ndarray,
+    seed: int,
+) -> float:
+    model = make_pipeline(
+        StandardScaler(),
+        LogisticRegression(max_iter=1000, random_state=seed),
+    )
+    model.fit(train, y_train)
+    score = model.predict_proba(test)[:, 1]
+    return float(roc_auc_score(y_test, score))
+
+
+def quality_metrics(
     fe: AceFeatureEngineer,
     X: pd.DataFrame,
     y: np.ndarray,
+    train_idx: np.ndarray,
+    test_idx: np.ndarray,
     seed: int,
-) -> float:
-    train_idx, test_idx = train_test_split(
-        np.arange(len(X)),
-        test_size=0.25,
-        random_state=seed,
-        stratify=y,
+) -> dict[str, float | int]:
+    X_train = X.iloc[train_idx].reset_index(drop=True)
+    X_test = X.iloc[test_idx].reset_index(drop=True)
+    y_train = y[train_idx]
+    y_test = y[test_idx]
+
+    generated_train = np.asarray(fe.fit_transform(X_train, y_train), dtype=np.float64)
+    generated_test = np.asarray(fe.transform(X_test), dtype=np.float64)
+
+    plan = fe.feature_plan()
+    dependency_indices = sorted(
+        {
+            int(index)
+            for inputs in plan.get("inputs", pd.Series(dtype=object))
+            for index in (inputs if isinstance(inputs, (list, tuple)) else [])
+        }
     )
-    train = fe.fit_transform(X.iloc[train_idx].reset_index(drop=True), y[train_idx])
-    test = fe.transform(X.iloc[test_idx].reset_index(drop=True))
-    model = LogisticRegression(max_iter=500, random_state=seed)
-    model.fit(np.asarray(train), y[train_idx])
-    score = model.predict_proba(np.asarray(test))[:, 1]
-    return float(roc_auc_score(y[test_idx], score))
+    if not dependency_indices:
+        dependency_indices = list(range(min(X.shape[1], 1)))
+
+    raw_train = X_train.iloc[:, dependency_indices].to_numpy(
+        dtype=np.float64,
+        copy=False,
+    )
+    raw_test = X_test.iloc[:, dependency_indices].to_numpy(
+        dtype=np.float64,
+        copy=False,
+    )
+    raw_train = np.nan_to_num(raw_train, nan=0.0, posinf=0.0, neginf=0.0)
+    raw_test = np.nan_to_num(raw_test, nan=0.0, posinf=0.0, neginf=0.0)
+    generated_train = np.nan_to_num(
+        generated_train, nan=0.0, posinf=0.0, neginf=0.0
+    )
+    generated_test = np.nan_to_num(
+        generated_test, nan=0.0, posinf=0.0, neginf=0.0
+    )
+
+    dependency_auc = _auc_model(
+        raw_train,
+        raw_test,
+        y_train,
+        y_test,
+        seed,
+    )
+    generated_auc = _auc_model(
+        generated_train,
+        generated_test,
+        y_train,
+        y_test,
+        seed,
+    )
+    combined_auc = _auc_model(
+        np.column_stack((raw_train, generated_train)),
+        np.column_stack((raw_test, generated_test)),
+        y_train,
+        y_test,
+        seed,
+    )
+    return {
+        "dependency_count": len(dependency_indices),
+        "dependency_auc": dependency_auc,
+        "generated_auc": generated_auc,
+        "combined_auc": combined_auc,
+    }
 
 
 def candidate_configs() -> list[dict]:
@@ -111,7 +181,33 @@ def search(
     y: np.ndarray,
     table: pa.Table,
     args: argparse.Namespace,
-) -> tuple[dict, list[dict]]:
+) -> tuple[dict, list[dict], float]:
+    train_idx, test_idx = train_test_split(
+        np.arange(len(X)),
+        test_size=0.25,
+        random_state=args.seed,
+        stratify=y,
+    )
+    full_train = np.nan_to_num(
+        X.iloc[train_idx].to_numpy(dtype=np.float64, copy=False),
+        nan=0.0,
+        posinf=0.0,
+        neginf=0.0,
+    )
+    full_test = np.nan_to_num(
+        X.iloc[test_idx].to_numpy(dtype=np.float64, copy=False),
+        nan=0.0,
+        posinf=0.0,
+        neginf=0.0,
+    )
+    full_raw_auc = _auc_model(
+        full_train,
+        full_test,
+        y[train_idx],
+        y[test_idx],
+        args.seed,
+    )
+
     experiments: list[dict] = []
     best: dict | None = None
     for index, cfg in enumerate(candidate_configs(), start=1):
@@ -127,7 +223,14 @@ def search(
             quality_filter=True,
             random_state=args.seed,
         )
-        auc = quality_auc(fe, X, y, args.seed)
+        quality = quality_metrics(
+            fe,
+            X,
+            y,
+            train_idx,
+            test_idx,
+            args.seed,
+        )
         scale = fe.benchmark_scale_arrow(
             table,
             target_rows=args.target_rows,
@@ -135,23 +238,43 @@ def search(
             probe_rows=args.probe_rows,
             execute_if_estimated_under=args.execute_if_estimated_under,
         )
-        estimated = float(scale["estimated_target_seconds"])
-        within_gate = estimated <= args.target_seconds
-        # Quality dominates among feasible plans. Outside the latency gate,
-        # penalise logarithmically so the loop naturally moves toward faster
-        # plans without accepting a large predictive-quality regression.
-        objective = auc - 0.01 * math.log1p(
-            max(estimated / max(args.target_seconds, 1e-9) - 1.0, 0.0)
+        materialized_estimate = float(scale["estimated_target_seconds"])
+        fused_estimate = float(
+            scale.get(
+                "fused_sink_estimated_target_seconds",
+                materialized_estimate,
+            )
         )
+        quality_delta = float(quality["combined_auc"]) - full_raw_auc
+        quality_gate = quality_delta >= -0.002
+        within_gate = fused_estimate <= args.target_seconds
+        feasible = quality_gate and within_gate
+
+        # The objective deliberately makes quality the hard constraint.
+        # Latency only ranks plans once predictive quality is preserved.
+        latency_penalty = 0.002 * math.log1p(
+            max(fused_estimate / max(args.target_seconds, 1e-9) - 1.0, 0.0)
+        )
+        objective = float(quality["combined_auc"]) - latency_penalty
         row = {
             "experiment": index,
             **cfg,
-            "auc": auc,
+            "full_raw_auc": full_raw_auc,
+            "dependency_auc": float(quality["dependency_auc"]),
+            "generated_auc": float(quality["generated_auc"]),
+            "combined_auc": float(quality["combined_auc"]),
+            "combined_minus_full_raw_auc": quality_delta,
+            "quality_gate": quality_gate,
+            "dependency_count": int(quality["dependency_count"]),
             "generated_features": len(fe.generated_feature_names_),
             "generated_feature_names": list(fe.generated_feature_names_),
             "feature_plan": fe.feature_plan().to_dict(orient="records"),
-            "estimated_target_seconds": estimated,
+            "estimated_target_seconds": materialized_estimate,
+            "fused_sink_estimated_target_seconds": fused_estimate,
             "rows_per_second": float(scale["rows_per_second"]),
+            "fused_sink_rows_per_second": float(
+                scale.get("fused_sink_rows_per_second", scale["rows_per_second"])
+            ),
             "effective_target_cells_per_second": float(
                 scale["effective_target_cells_per_second"]
             ),
@@ -161,6 +284,7 @@ def search(
             "best_batch_rows": int(scale["best_batch_rows"]),
             "measured_target_seconds": scale.get("measured_target_seconds"),
             "within_latency_gate": within_gate,
+            "feasible": feasible,
             "objective": objective,
             "search_seconds": time.perf_counter() - started,
             "scale": scale,
@@ -169,20 +293,21 @@ def search(
         if best is None:
             best = row
         else:
-            best_feasible = bool(best["within_latency_gate"])
-            if within_gate and not best_feasible:
+            best_feasible = bool(best["feasible"])
+            if feasible and not best_feasible:
                 best = row
-            elif within_gate == best_feasible and (
+            elif feasible == best_feasible and (
                 objective > best["objective"] + 1e-12
                 or (
                     abs(objective - best["objective"]) <= 1e-12
-                    and estimated < best["estimated_target_seconds"]
+                    and fused_estimate
+                    < best["fused_sink_estimated_target_seconds"]
                 )
             ):
                 best = row
         print(json.dumps({k: v for k, v in row.items() if k != "scale"}), flush=True)
     assert best is not None
-    return best, experiments
+    return best, experiments, full_raw_auc
 
 
 def main() -> int:
@@ -218,7 +343,7 @@ def main() -> int:
     # predictive-quality fitting; the fitted recipe applies to the same 500
     # source columns in the full OpenML dataset.
     table = real_arrow_table(X_all)
-    best, experiments = search(X, y, table, args)
+    best, experiments, full_raw_auc = search(X, y, table, args)
 
     theoretical_bytes = args.target_rows * args.columns * 8
     payload = {
@@ -242,6 +367,10 @@ def main() -> int:
             "theoretical_float64_bytes": theoretical_bytes,
             "materialized": False,
             "latency_goal_seconds": args.target_seconds,
+        },
+        "quality_reference": {
+            "full_raw_500_auc": full_raw_auc,
+            "allowed_auc_drop": 0.002,
         },
         "best": {k: v for k, v in best.items() if k != "scale"},
         "best_scale": best["scale"],
