@@ -384,6 +384,15 @@ def select_complementary_features(
             selected_pos = [pool_position[item] for item in selected]
             max_corr = float(np.max(corr[pos, selected_pos])) if selected_pos else 0.0
 
+            if max_corr >= 0.995 and selected:
+                most_similar = selected[int(np.argmax(corr[pos, selected_pos]))]
+                # A nearly identical candidate must demonstrate a material
+                # quality advantage to consume another slot. This turns the
+                # selector into a complementarity selector instead of a top-k
+                # univariate ranker with a soft duplicate penalty.
+                if static_score(feature) <= static_score(most_similar) + 0.02:
+                    continue
+
             feature_inputs = inputs.get(feature, frozenset())
             max_overlap = 0.0
             if feature_inputs:

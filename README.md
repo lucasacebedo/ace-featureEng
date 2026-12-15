@@ -17,6 +17,13 @@ X_test_fe = fe.transform(X_test)
 
 `AceFeatureEngineer()` automatically chooses the richest `full`, `balanced`, or `fast` plan that fits the default latency and memory budgets. If even the fast plan is unsafe, it stops **before** the expensive calculation and reports alternatives.
 
+## Billion-scale direction
+
+The 0.4 alpha introduces a bounded, zero-copy/streaming architecture for
+billion-row research workloads. The 1B x 500 target is calibrated from small
+measured runs and is never materialized merely to produce a benchmark. See
+`docs/BILLION_SCALE_ARCHITECTURE.md`.
+
 ## Performance contract
 
 Performance is treated as an engineering constraint, not a marketing number.

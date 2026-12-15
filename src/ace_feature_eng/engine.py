@@ -593,22 +593,32 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 selection_specs,
                 max_keep=final_cap,
             )
-            selected = set(selected_order)
-            for index in ranked_full:
-                if len(selected) >= final_cap:
-                    break
-                if index not in selected:
-                    selected.add(index)
-                    selected_order.append(index)
-            for index in range(len(discovered_names)):
-                if len(selected) >= min(final_cap, 8):
-                    break
-                if index not in selected:
-                    selected.add(index)
-                    selected_order.append(index)
-            selected_order = [
-                i for i in range(len(discovered_names)) if i in selected
-            ]
+            # A full output budget is not a quality objective. Do not
+            # re-add candidates that complementarity deliberately rejected:
+            # doing so restores duplicate signal and unnecessary source I/O.
+            if not selected_order:
+                if ranked_full:
+                    selected_order = [ranked_full[0]]
+                elif discovered_names:
+                    selected_order = [0]
+
+            # Preserve one evidenced temporal representative when temporal
+            # history exists. This is family coverage, not budget filling:
+            # the candidate must have survived OOF quality ranking.
+            regular_count_for_selection = len(specs)
+            has_temporal_selected = any(
+                index >= regular_count_for_selection for index in selected_order
+            )
+            if all_temporal_names and not has_temporal_selected:
+                temporal_ranked = [
+                    item.index
+                    for item in quality
+                    if item.index >= regular_count_for_selection
+                ]
+                if temporal_ranked and len(selected_order) < final_cap:
+                    selected_order.append(temporal_ranked[0])
+
+            selected_order = list(dict.fromkeys(selected_order))[:final_cap]
         else:
             discovered_names = [str(spec["name"]) for spec in specs] + all_temporal_names
             selected_order = list(range(min(final_cap, len(discovered_names))))
@@ -628,6 +638,25 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         self.generated_feature_names_ = [
             str(spec["name"]) for spec in self.feature_specs_
         ] + self.temporal_output_names_
+        selected_sources = {
+            int(index)
+            for spec in self.feature_specs_
+            for index in spec.get("inputs", [])
+        }
+        for temporal_index in selected_temporal:
+            if temporal_groups:
+                group_index = min(
+                    temporal_index // max(len(TEMPORAL_METRICS), 1),
+                    len(temporal_groups) - 1,
+                )
+                selected_sources.update(
+                    int(index) for index in temporal_groups[group_index].inputs
+                )
+        self.selected_source_indices_ = np.asarray(
+            sorted(selected_sources),
+            dtype=np.int64,
+        )
+        self.selected_source_count_ = int(len(selected_sources))
 
         calibration_rows = min(len(frame), 2_048)
         t_stage = time.perf_counter()
@@ -736,7 +765,13 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
 
     def _enforce_transform_budget(
         self, rows: int, *, streaming: bool = False
-    ) -> None:
+    ) -> bool:
+        """Return whether the caller should force bounded-memory execution.
+
+        max_wait_seconds is a planning target, not a reason to fail work
+        that has a safe chunked path. Memory is a hard safety boundary only
+        when the requested materialized output itself cannot fit.
+        """
         estimate = self.estimate_transform(rows)
         too_slow = (
             self.effort == "auto"
@@ -748,17 +783,35 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             and self.max_memory_mb is not None
             and float(estimate["estimated_peak_mb"]) > self.max_memory_mb
         )
-        if too_slow or too_large:
-            from .budget import ComputationBudgetExceeded
 
-            mode = "streaming" if streaming else "in-memory"
-            raise ComputationBudgetExceeded(
-                f"Selected {mode} transform is estimated at "
-                f"{estimate['estimated_seconds']:.2f}s and "
-                f"{estimate['estimated_peak_mb']:.1f}MB peak for {rows:,} rows. "
-                "Refit with effort='fast' or fewer max_features, increase "
-                "max_wait_seconds/max_memory_mb, or call estimate_transform() first."
+        if too_slow:
+            warnings.warn(
+                "Selected transform is estimated at "
+                f"{estimate['estimated_seconds']:.2f}s for {rows:,} rows, above "
+                f"the {self.max_wait_seconds:.2f}s planning target; proceeding "
+                "with bounded-memory execution instead of failing.",
+                RuntimeWarning,
+                stacklevel=3,
             )
+
+        if too_large:
+            output_mb = float(estimate["estimated_output_mb"])
+            if self.max_memory_mb is not None and output_mb > self.max_memory_mb:
+                from .budget import ComputationBudgetExceeded
+
+                raise ComputationBudgetExceeded(
+                    "The requested materialized output alone is estimated at "
+                    f"{output_mb:.1f}MB, above max_memory_mb={self.max_memory_mb:.1f}. "
+                    "Use Arrow streaming/feature-state or file output so results "
+                    "do not have to exist as one in-memory dataframe."
+                )
+            warnings.warn(
+                "In-memory peak exceeds the configured budget; switching "
+                "automatically to bounded-memory chunk execution.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+        return bool(too_slow or too_large)
 
     @staticmethod
     def _as_fast_category(values: pd.Series) -> pd.Categorical:
@@ -789,23 +842,32 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         if missing:
             raise ValueError(f"Missing columns at transform: {missing[:5]}")
         frame = frame.loc[:, self.feature_names_in_]
-        self._enforce_transform_budget(len(frame))
 
         generated_width = len(self.generated_feature_names_)
         generated = np.empty((len(frame), generated_width), dtype=np.float64)
         encode_seconds = 0.0
         execute_seconds = 0.0
+        input_matrix_bytes = len(frame) * len(frame.columns) * 8
+        output_matrix_bytes = len(frame) * max(generated_width, 1) * 8
+        force_chunked = self._enforce_transform_budget(len(frame))
+
         bytes_per_row = max(8 * len(frame.columns), 8)
+        if self.max_memory_mb is None:
+            chunk_target_bytes = 64 * 1024**2
+        else:
+            configured_bytes = int(self.max_memory_mb * 1024**2)
+            remaining = max(
+                256 * bytes_per_row,
+                configured_bytes - output_matrix_bytes,
+            )
+            chunk_target_bytes = min(64 * 1024**2, remaining)
         chunk_rows = int(
             np.clip(
-                (64 * 1024**2) // bytes_per_row,
-                2_048,
+                chunk_target_bytes // bytes_per_row,
+                256,
                 131_072,
             )
         )
-
-        input_matrix_bytes = len(frame) * len(frame.columns) * 8
-        output_matrix_bytes = len(frame) * max(generated_width, 1) * 8
         if self.max_memory_mb is None:
             full_encode_budget = 256 * 1024**2
         else:
@@ -815,7 +877,8 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 max(0, configured_bytes - output_matrix_bytes),
             )
         encode_once = (
-            input_matrix_bytes <= full_encode_budget
+            not force_chunked
+            and input_matrix_bytes <= full_encode_budget
             and input_matrix_bytes > 0
         )
 
@@ -872,6 +935,7 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             "rows": int(len(frame)),
             "chunks": int((len(frame) + chunk_rows - 1) // chunk_rows) if len(frame) else 0,
             "encode_once": bool(encode_once),
+            "bounded_memory_fallback": bool(force_chunked),
             "input_matrix_mb": float(input_matrix_bytes / (1024**2)),
         }
         return result if self.output == "pandas" else result.to_numpy()
@@ -881,11 +945,45 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             raise RuntimeError(
                 "AceFeatureEngineer must be fitted before native export"
             )
+
+        specs = [dict(spec) for spec in self.feature_specs_]
+        groups = [group.as_dict() for group in self.temporal_groups_]
+        names = [str(name) for name in self.feature_names_in_]
+
+        # When callers only request generated features, compact the recipe to
+        # the source columns that actually feed a surviving operator. This
+        # turns Parquet/Arrow projection pushdown into the primary scale lever:
+        # unused source columns are never decoded, copied, or transferred.
+        if not self.keep_original:
+            required = sorted(
+                {
+                    int(index)
+                    for spec in specs
+                    for index in spec.get("inputs", [])
+                }
+                | {
+                    int(index)
+                    for group in groups
+                    for index in group.get("inputs", [])
+                }
+            )
+            remap = {old: new for new, old in enumerate(required)}
+            expected_names = [names[index] for index in required]
+            for spec in specs:
+                spec["inputs"] = [remap[int(index)] for index in spec["inputs"]]
+            for group in groups:
+                group["inputs"] = [remap[int(index)] for index in group["inputs"]]
+        else:
+            required = list(range(len(names)))
+            expected_names = names
+
+        self.native_required_input_indices_ = np.asarray(required, dtype=np.int64)
+        self.native_required_input_names_ = tuple(expected_names)
         return json.dumps(
             {
-                "expected_names": [str(name) for name in self.feature_names_in_],
-                "specs": self.feature_specs_,
-                "groups": [group.as_dict() for group in self.temporal_groups_],
+                "expected_names": expected_names,
+                "specs": specs,
+                "groups": groups,
                 "selected_temporal": self.temporal_output_indices_,
                 "generated_names": self.generated_feature_names_,
                 "keep_original": self.keep_original,
@@ -906,6 +1004,81 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             self._enforce_transform_budget(int(rows))
         recipe = self._native_payload()
         return _native.transform_arrow(table, recipe)
+
+    def sufficient_stats_arrow(self, table: Any) -> dict[str, Any]:
+        """Summarize only fitted-recipe source columns without copying numeric Arrow buffers."""
+        if _native is None or not hasattr(_native, "sufficient_stats_arrow"):
+            raise RuntimeError(
+                "Arrow sufficient-state execution requires the compiled ace-featureEng Rust extension"
+            )
+        self._native_payload()
+        names = list(getattr(self, "native_required_input_names_", ()))
+        return json.loads(
+            _native.sufficient_stats_arrow(
+                table,
+                json.dumps(names, separators=(",", ":")),
+            )
+        )
+
+    def feature_stats_arrow(self, table: Any) -> dict[str, Any]:
+        """Evaluate the fitted recipe into mergeable ACE State without output columns.
+
+        Numeric Arrow buffers are borrowed in place. Generated feature values are
+        reduced immediately and are never assembled into a rows x features table.
+        """
+        if _native is None or not hasattr(_native, "feature_stats_arrow"):
+            raise RuntimeError(
+                "Arrow feature-state execution requires the compiled ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        return json.loads(_native.feature_stats_arrow(table, recipe))
+    def feature_stats_arrow_stream(self, reader: Any) -> dict[str, Any]:
+        """Reduce an Arrow C stream directly into ACE State.
+
+        The reader is consumed batch-by-batch through __arrow_c_stream__.
+        No Table or full dataframe is constructed, so source scanners can
+        stream database/lakehouse/object-store batches directly into Rust.
+        """
+        if _native is None or not hasattr(_native, "feature_stats_arrow_stream"):
+            raise RuntimeError(
+                "Arrow stream feature-state execution requires the compiled "
+                "ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        return json.loads(_native.feature_stats_arrow_stream(reader, recipe))
+
+    @staticmethod
+    def merge_sufficient_states(
+        left: dict[str, Any],
+        right: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Associatively merge two ACE State summaries without raw observations."""
+        if _native is None or not hasattr(_native, "merge_sufficient_stats"):
+            raise RuntimeError(
+                "ACE State merging requires the compiled ace-featureEng Rust extension"
+            )
+        return json.loads(
+            _native.merge_sufficient_stats(
+                json.dumps(left, separators=(",", ":")),
+                json.dumps(right, separators=(",", ":")),
+            )
+        )
+
+    def iter_transform_arrow(self, batches):
+        """Yield transformed Arrow-compatible batches without accumulating them.
+
+        The source may be a database, object-store reader, Arrow dataset scanner,
+        or any iterator whose items implement the Arrow C data interface. Only
+        the fitted recipe's required inputs are touched by the native kernel;
+        the caller controls source-side projection and batch lifetime.
+        """
+        if _native is None or not hasattr(_native, "transform_arrow"):
+            raise RuntimeError(
+                "Arrow-native execution requires the compiled ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        for batch in batches:
+            yield _native.transform_arrow(batch, recipe)
 
     def parquet_info(self, path: str) -> dict[str, Any]:
         """Read only Parquet metadata; no feature columns are decoded."""

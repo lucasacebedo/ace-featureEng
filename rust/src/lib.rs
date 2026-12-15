@@ -4,13 +4,14 @@ mod cpu;
 mod gpu;
 mod grammar;
 mod schema;
+mod state;
 mod temporal;
 mod types;
 
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3_arrow::PyTable;
+use pyo3_arrow::{PyRecordBatchReader, PyTable};
 
 use types::{AutoConfig, SemanticRole};
 
@@ -57,6 +58,49 @@ fn plan_feature_specs(
     let cfg = AutoConfig::resolve(rows, names.len());
     let specs = grammar::plan(&names, &resolved_roles, &unique_counts, &cfg);
     serde_json::to_string(&specs).map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+#[pyfunction]
+fn sufficient_stats_cpu(py: Python<'_>, x: PyReadonlyArray2<'_, f64>) -> PyResult<String> {
+    let shape = x.shape();
+    let rows = shape[0];
+    let cols = shape[1];
+    let view = x.as_array();
+    let summary = if let Some(data) = view.as_slice() {
+        // Zero-copy fast path for ordinary C-contiguous matrices.
+        state::summarize(data, rows, cols)
+    } else {
+        let owned = view.as_standard_layout().into_owned();
+        let data = owned
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
+        py.detach(|| state::summarize(data, rows, cols))
+    };
+    serde_json::to_string(&summary).map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+#[pyfunction]
+fn feature_stats_cpu(
+    py: Python<'_>,
+    x: PyReadonlyArray2<'_, f64>,
+    specs_json: &str,
+) -> PyResult<String> {
+    let shape = x.shape();
+    let rows = shape[0];
+    let cols = shape[1];
+    let specs: Vec<types::FeatureSpec> = serde_json::from_str(specs_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let view = x.as_array();
+    let summary = if let Some(data) = view.as_slice() {
+        state::summarize_features(data, rows, cols, &specs)
+    } else {
+        let owned = view.as_standard_layout().into_owned();
+        let data = owned
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
+        py.detach(|| state::summarize_features(data, rows, cols, &specs))
+    };
+    serde_json::to_string(&summary).map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 #[pyfunction]
@@ -129,6 +173,34 @@ fn transform_arrow<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (table, names_json = "[]"))]
+fn sufficient_stats_arrow(table: PyTable, names_json: &str) -> PyResult<String> {
+    arrow_exec::sufficient_stats_arrow(table, names_json)
+}
+
+#[pyfunction]
+fn feature_stats_arrow(table: PyTable, recipe_json: &str) -> PyResult<String> {
+    arrow_exec::feature_stats_arrow(table, recipe_json)
+}
+#[pyfunction]
+fn feature_stats_arrow_stream(
+    reader: PyRecordBatchReader,
+    recipe_json: &str,
+) -> PyResult<String> {
+    arrow_exec::feature_stats_arrow_stream(reader, recipe_json)
+}
+
+#[pyfunction]
+fn merge_sufficient_stats(left_json: &str, right_json: &str) -> PyResult<String> {
+    let left: state::MatrixSketch = serde_json::from_str(left_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let right: state::MatrixSketch = serde_json::from_str(right_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let merged = state::merge(&left, &right).map_err(PyValueError::new_err)?;
+    serde_json::to_string(&merged).map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+#[pyfunction]
 fn parquet_info(path: &str) -> PyResult<String> {
     arrow_exec::parquet_info(path)
 }
@@ -157,9 +229,15 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(infer_role, module)?)?;
     module.add_function(wrap_pyfunction!(resolve_auto_config, module)?)?;
     module.add_function(wrap_pyfunction!(plan_feature_specs, module)?)?;
+    module.add_function(wrap_pyfunction!(sufficient_stats_cpu, module)?)?;
+    module.add_function(wrap_pyfunction!(feature_stats_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_temporal_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_arrow, module)?)?;
+    module.add_function(wrap_pyfunction!(sufficient_stats_arrow, module)?)?;
+    module.add_function(wrap_pyfunction!(feature_stats_arrow, module)?)?;
+    module.add_function(wrap_pyfunction!(feature_stats_arrow_stream, module)?)?;
+    module.add_function(wrap_pyfunction!(merge_sufficient_stats, module)?)?;
     module.add_function(wrap_pyfunction!(parquet_info, module)?)?;
     module.add_function(wrap_pyfunction!(calibrate_parquet, module)?)?;
     module.add_function(wrap_pyfunction!(transform_parquet_to_file, module)?)?;
