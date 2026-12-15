@@ -1,6 +1,6 @@
 # Performance architecture
 
-Version: `0.2.0a1`.
+Version: `0.4.0a1`.
 
 ## Principle
 
@@ -75,6 +75,13 @@ Memory planning includes the larger of:
 ## GPU policy
 
 GPU support is an optional Cargo feature, not part of the standard wheel. Alpha.1 has no benchmark-approved GPU feature kernel, so the default build avoids the heavy GPU stack. A GPU-enabled build can probe hardware through `wgpu`, but `backend="gpu"` still falls back to Rust CPU until an equivalent GPU kernel beats CPU after transfer overhead and passes parity tests.
+
+## Billion-scale execution
+
+The 0.4 architecture adds **ACE State** and source-projection/zero-copy rules for
+billion-scale research. See [Billion-scale architecture](BILLION_SCALE_ARCHITECTURE.md)
+for the 1B x 500 benchmark contract, banking 50M x 24-month execution model,
+mergeable sufficient state and the FeatureRank late-materialization design.
 
 ## Publication gate
 

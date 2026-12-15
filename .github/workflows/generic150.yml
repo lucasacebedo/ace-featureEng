@@ -7,10 +7,19 @@ on:
       - ".github/workflows/generic150.yml"
       - "benchmarks/generic_150_suite.py"
       - "benchmarks/generic_150_datasets.py"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/generic150.yml"
+      - "benchmarks/generic_150_suite.py"
+      - "benchmarks/generic_150_datasets.py"
+      - "src/ace_feature_eng/**"
+      - "rust/src/**"
   workflow_dispatch:
 
 permissions:
   contents: read
+  pull-requests: write
 
 concurrency:
   group: generic150-${{ github.ref }}
@@ -23,7 +32,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 6
       matrix:
         include:
           - shard: 0
@@ -49,9 +58,9 @@ jobs:
       - run: python -m pip install --upgrade pip "maturin>=1.16,<2"
       - run: python -m pip install -e ".[risk-benchmark]"
 
-      - name: Install latest ace-varclus
+      - name: Install validated ace-varclus 0.5.0a4 branch
         run: |
-          git clone --depth 1 https://github.com/lucasacebedo/ace-varclus.git .bench_deps/ace-varclus
+          git clone --depth 1 --branch feat/rust-optimal-binning-a3 https://github.com/lucasacebedo/ace-varclus.git .bench_deps/ace-varclus
           python -m pip install -e .bench_deps/ace-varclus
           echo "ACE_VARCLUS_SHA=$(git -C .bench_deps/ace-varclus rev-parse HEAD)" >> "$GITHUB_ENV"
 
@@ -86,4 +95,133 @@ jobs:
         with:
           name: generic150-${{ matrix.shard }}
           path: benchmarks/results/generic150/shard_${{ matrix.shard }}
+          if-no-files-found: warn
+
+
+  aggregate:
+    name: Generic150 quality gate
+    needs: generic150
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: generic150-*
+          path: collected
+      - name: Aggregate real-data quality
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          import pandas as pd
+
+          files = sorted(Path("collected").glob("generic150-*/datasets.csv"))
+          if len(files) != 6:
+              raise SystemExit(f"Expected 6 Generic150 shards, found {len(files)}")
+          frame = pd.concat([pd.read_csv(path) for path in files], ignore_index=True)
+          ok = frame.loc[frame["status"] == "ok"].copy()
+          library_errors = frame.loc[frame["status"] == "error"]
+          source_errors = frame.loc[frame["status"] == "source_error"]
+
+          auc = pd.to_numeric(ok.get("roc_auc_delta"), errors="coerce").dropna()
+          balanced = pd.to_numeric(
+              ok.get("balanced_accuracy_delta"), errors="coerce"
+          ).dropna()
+          summary = {
+              "attempted": int(len(frame)),
+              "ok": int(len(ok)),
+              "library_errors": int(len(library_errors)),
+              "source_errors": int(len(source_errors)),
+              "median_roc_auc_delta": (
+                  float(auc.median()) if len(auc) else None
+              ),
+              "mean_roc_auc_delta": (
+                  float(auc.mean()) if len(auc) else None
+              ),
+              "median_balanced_accuracy_delta": (
+                  float(balanced.median()) if len(balanced) else None
+              ),
+              "quality_win_rate_balanced_accuracy": (
+                  float((balanced > 0.0).mean()) if len(balanced) else None
+              ),
+              "median_pipeline_seconds": (
+                  float(pd.to_numeric(ok["pipeline_seconds"]).median())
+                  if len(ok) else None
+              ),
+              "median_generated_features": (
+                  float(pd.to_numeric(ok["fe_generated_features"]).median())
+                  if len(ok) else None
+              ),
+          }
+          Path("generic150_quality_summary.json").write_text(
+              json.dumps(summary, indent=2)
+          )
+          print(json.dumps(summary, indent=2))
+
+          if len(frame) != 150:
+              raise SystemExit(f"Generic150 did not attempt 150 datasets: {len(frame)}")
+          if len(library_errors):
+              raise SystemExit(f"ACE library errors: {len(library_errors)}")
+          if len(auc) and float(auc.median()) < 0.0:
+              raise SystemExit(
+                  f"Median real-data AUC regressed: {float(auc.median()):+.6f}"
+              )
+          if len(balanced) and float(balanced.median()) < 0.0:
+              raise SystemExit(
+                  "Median real-data balanced accuracy regressed: "
+                  f"{float(balanced.median()):+.6f}"
+              )
+          PY
+      - name: Comment PR
+        if: always() && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python - <<'PY' > generic150-comment.md
+          import json
+          from pathlib import Path
+
+          path = Path("generic150_quality_summary.json")
+          print("## Generic150 real-data quality gate")
+          print()
+          if not path.exists():
+              print("Aggregation did not produce a summary.")
+          else:
+              s = json.loads(path.read_text())
+              print(f"- Attempted: **{s['attempted']}**")
+              print(f"- Successful: **{s['ok']}**")
+              print(f"- ACE errors: **{s['library_errors']}**")
+              print(f"- Source errors: **{s['source_errors']}**")
+              if s["median_roc_auc_delta"] is not None:
+                  print(
+                      "- Median AUC delta vs raw VarClus baseline: "
+                      f"**{s['median_roc_auc_delta']:+.6f}**"
+                  )
+              if s["median_balanced_accuracy_delta"] is not None:
+                  print(
+                      "- Median balanced-accuracy delta: "
+                      f"**{s['median_balanced_accuracy_delta']:+.6f}**"
+                  )
+              if s["quality_win_rate_balanced_accuracy"] is not None:
+                  print(
+                      "- Balanced-accuracy win rate: "
+                      f"**{s['quality_win_rate_balanced_accuracy']:.1%}**"
+                  )
+              print(
+                  "- Median generated features: "
+                  f"**{s['median_generated_features']:.1f}**"
+                  if s["median_generated_features"] is not None
+                  else "- Median generated features: n/a"
+              )
+          PY
+          gh pr comment "$PR" --body-file generic150-comment.md
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: generic150-quality-summary
+          path: generic150_quality_summary.json
           if-no-files-found: warn

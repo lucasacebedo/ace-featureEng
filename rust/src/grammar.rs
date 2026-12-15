@@ -115,9 +115,7 @@ pub fn plan(
                 priority: 8.0,
             });
         }
-        if role.is_amount_like()
-            || matches!(role, SemanticRole::Count | SemanticRole::Status)
-        {
+        if role.is_amount_like() || matches!(role, SemanticRole::Count | SemanticRole::Status) {
             candidates.push(FeatureSpec {
                 name: format!("{}_positive", clean(&names[index])),
                 family: "flags".to_string(),

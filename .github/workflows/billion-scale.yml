@@ -1,0 +1,122 @@
+name: billion-scale-autosearch
+
+on:
+  pull_request:
+    paths:
+      - "rust/src/**"
+      - "src/ace_feature_eng/**"
+      - "benchmarks/billion_scale_autosearch.py"
+      - "docs/BILLION_SCALE_ARCHITECTURE.md"
+      - "agents/PERFORMANCE_AUTORESEARCH.md"
+      - ".github/workflows/billion-scale.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: billion-scale-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  calibrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev]"
+      - name: Run bounded 1B x 500 calibration
+        shell: bash
+        run: |
+          set -o pipefail
+          python benchmarks/billion_scale_autosearch.py             --target-rows 1000000000             --target-cols 500             --sample-rows 16384             --sample-cols 500             --features 32             --repeats 3             --max-sample-mb 256             --target-seconds 10             --output benchmarks/results/billion_scale_latest.json             --ratchet benchmarks/results/billion_autosearch.tsv | tee billion.log
+      - name: Validate benchmark contract
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          result = json.loads(
+              Path("benchmarks/results/billion_scale_latest.json").read_text()
+          )
+          contract = result["contract"]
+          assert contract["target_rows"] == 1_000_000_000
+          assert contract["target_cols"] == 500
+          assert contract["target_materialized"] is False
+          assert contract["calibration_only"] is True
+          assert result["sample"]["bytes"] <= 256 * 1024**2
+          assert result["sample"]["zero_copy_numpy_input"] is True
+          assert result["sufficient_statistics"]["cells_per_second"] > 0
+          assert result["feature_state"]["row_major"]["rows_per_second"] > 0
+          assert result["feature_state"]["arrow_projected_columnar"]["rows_per_second"] > 0
+          assert result["feature_state"]["arrow_projected_columnar"]["zero_copy_processing"] is True
+          assert result["feature_state"]["materializes_feature_values"] is False
+          assert result["hot_state"]["raw_rows_touched_during_rank"] == 0
+          assert result["projection_pushdown"]["projected_pipeline_seconds"] > 0
+          print("Billion-scale safety contract: PASS")
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: billion-scale-calibration
+          path: |
+            benchmarks/results/billion_scale_latest.json
+            benchmarks/results/billion_autosearch.tsv
+            billion.log
+          if-no-files-found: warn
+      - name: Comment benchmark result
+        if: always() && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python - <<'PY' > billion-comment.md
+          import json
+          from pathlib import Path
+
+          path = Path("benchmarks/results/billion_scale_latest.json")
+          if not path.exists():
+              print("## Billion-scale calibration")
+              print()
+              print("Benchmark did not produce a result JSON. Inspect the workflow log.")
+          else:
+              r = json.loads(path.read_text())
+              state = r["sufficient_statistics"]
+              search = r["autosearch"]
+              projection = r["projection_pushdown"]
+              feature_state = r["feature_state"]
+              hot = r["hot_state"]
+              bank = r["bank_case"]
+              distributed = r["distributed_target"]
+              physics = r["physics"]
+              print("## Billion-scale calibration — no target materialization")
+              print()
+              print(f"- Calibration sample: **{r['sample']['rows']:,} x {r['sample']['cols']}**")
+              print(f"- Generated features: **{r['sample']['features_generated']}**")
+              print(f"- Required source columns after projection: **{r['sample']['required_source_columns']} / {r['sample']['cols']}**")
+              print(f"- Sufficient-state throughput: **{state['cells_per_second']/1e9:.3f} B cells/s**")
+              print(f"- Best batch size: **{search['best_batch_rows']:,} rows**")
+              print(f"- Projected 1B-row selected pipeline (materialized): **{projection['projected_pipeline_seconds']:.2f}s**")
+              print(f"- Projected 1B-row feature-state, row-major: **{feature_state['row_major']['projected_1b_rows_seconds']:.2f}s**")
+              print(f"- Projected 1B-row feature-state, Arrow projected columnar: **{feature_state['arrow_projected_columnar']['projected_1b_rows_seconds']:.2f}s**")
+              print(f"- Arrow required-source throughput: **{feature_state['arrow_projected_columnar']['required_source_cells_per_second']/1e9:.3f} B cells/s**")
+              print(f"- Hot 1B-equivalent ACE State rank: **{hot['rank_seconds']*1000:.3f} ms**, raw rows touched: **{hot['raw_rows_touched_during_rank']}**")
+              print(f"- Projected 50M x 24-month backfill, one runner: **{bank['projected_24_month_backfill_seconds_single_worker']:.2f}s**")
+              print(f"- Projected next 50M-customer month, materialized pipeline: **{bank['projected_one_new_month_seconds_single_worker']:.2f}s**")
+              print(f"- Projected next 50M-customer month, Arrow feature-state: **{bank['projected_one_new_month_arrow_feature_state_seconds_single_worker']:.2f}s**")
+              print(f"- Cold full 1B x 500 scan lower-bound projection: **{state['projected_full_1b_x_500_seconds']:.2f}s**")
+              print(f"- Runner-equivalent workers for selected 1B pipeline <=10s: **{distributed['runner_equivalent_workers_for_selected_1b_pipeline']}**")
+              print(f"- Runner-equivalent workers for Arrow feature-state <=10s: **{distributed['runner_equivalent_workers_for_1b_arrow_feature_state']}**")
+              print(f"- Bandwidth needed for a literal full float64 scan in 10s: **{physics['full_scan_required_bandwidth_gb_s_for_target']:.1f} GB/s**")
+              print(f"- Bandwidth needed to physically write all 32 float64 outputs in 10s: **{physics['materialized_output_required_bandwidth_gb_s_for_target']:.1f} GB/s**")
+              print()
+              print("The 1B target was **not materialized**; these are calibrated extrapolations.")
+          PY
+          gh pr comment "$PR" --body-file billion-comment.md

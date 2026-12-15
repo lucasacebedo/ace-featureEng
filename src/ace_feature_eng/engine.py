@@ -593,22 +593,32 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 selection_specs,
                 max_keep=final_cap,
             )
-            selected = set(selected_order)
-            for index in ranked_full:
-                if len(selected) >= final_cap:
-                    break
-                if index not in selected:
-                    selected.add(index)
-                    selected_order.append(index)
-            for index in range(len(discovered_names)):
-                if len(selected) >= min(final_cap, 8):
-                    break
-                if index not in selected:
-                    selected.add(index)
-                    selected_order.append(index)
-            selected_order = [
-                i for i in range(len(discovered_names)) if i in selected
-            ]
+            # A full output budget is not a quality objective. Do not
+            # re-add candidates that complementarity deliberately rejected:
+            # doing so restores duplicate signal and unnecessary source I/O.
+            if not selected_order:
+                if ranked_full:
+                    selected_order = [ranked_full[0]]
+                elif discovered_names:
+                    selected_order = [0]
+
+            # Preserve one evidenced temporal representative when temporal
+            # history exists. This is family coverage, not budget filling:
+            # the candidate must have survived OOF quality ranking.
+            regular_count_for_selection = len(specs)
+            has_temporal_selected = any(
+                index >= regular_count_for_selection for index in selected_order
+            )
+            if all_temporal_names and not has_temporal_selected:
+                temporal_ranked = [
+                    item.index
+                    for item in quality
+                    if item.index >= regular_count_for_selection
+                ]
+                if temporal_ranked and len(selected_order) < final_cap:
+                    selected_order.append(temporal_ranked[0])
+
+            selected_order = list(dict.fromkeys(selected_order))[:final_cap]
         else:
             discovered_names = [str(spec["name"]) for spec in specs] + all_temporal_names
             selected_order = list(range(min(final_cap, len(discovered_names))))
@@ -628,6 +638,25 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         self.generated_feature_names_ = [
             str(spec["name"]) for spec in self.feature_specs_
         ] + self.temporal_output_names_
+        selected_sources = {
+            int(index)
+            for spec in self.feature_specs_
+            for index in spec.get("inputs", [])
+        }
+        for temporal_index in selected_temporal:
+            if temporal_groups:
+                group_index = min(
+                    temporal_index // max(len(TEMPORAL_METRICS), 1),
+                    len(temporal_groups) - 1,
+                )
+                selected_sources.update(
+                    int(index) for index in temporal_groups[group_index].inputs
+                )
+        self.selected_source_indices_ = np.asarray(
+            sorted(selected_sources),
+            dtype=np.int64,
+        )
+        self.selected_source_count_ = int(len(selected_sources))
 
         calibration_rows = min(len(frame), 2_048)
         t_stage = time.perf_counter()
@@ -881,11 +910,45 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             raise RuntimeError(
                 "AceFeatureEngineer must be fitted before native export"
             )
+
+        specs = [dict(spec) for spec in self.feature_specs_]
+        groups = [group.as_dict() for group in self.temporal_groups_]
+        names = [str(name) for name in self.feature_names_in_]
+
+        # When callers only request generated features, compact the recipe to
+        # the source columns that actually feed a surviving operator. This
+        # turns Parquet/Arrow projection pushdown into the primary scale lever:
+        # unused source columns are never decoded, copied, or transferred.
+        if not self.keep_original:
+            required = sorted(
+                {
+                    int(index)
+                    for spec in specs
+                    for index in spec.get("inputs", [])
+                }
+                | {
+                    int(index)
+                    for group in groups
+                    for index in group.get("inputs", [])
+                }
+            )
+            remap = {old: new for new, old in enumerate(required)}
+            expected_names = [names[index] for index in required]
+            for spec in specs:
+                spec["inputs"] = [remap[int(index)] for index in spec["inputs"]]
+            for group in groups:
+                group["inputs"] = [remap[int(index)] for index in group["inputs"]]
+        else:
+            required = list(range(len(names)))
+            expected_names = names
+
+        self.native_required_input_indices_ = np.asarray(required, dtype=np.int64)
+        self.native_required_input_names_ = tuple(expected_names)
         return json.dumps(
             {
-                "expected_names": [str(name) for name in self.feature_names_in_],
-                "specs": self.feature_specs_,
-                "groups": [group.as_dict() for group in self.temporal_groups_],
+                "expected_names": expected_names,
+                "specs": specs,
+                "groups": groups,
                 "selected_temporal": self.temporal_output_indices_,
                 "generated_names": self.generated_feature_names_,
                 "keep_original": self.keep_original,
@@ -906,6 +969,67 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             self._enforce_transform_budget(int(rows))
         recipe = self._native_payload()
         return _native.transform_arrow(table, recipe)
+
+    def sufficient_stats_arrow(self, table: Any) -> dict[str, Any]:
+        """Summarize only fitted-recipe source columns without copying numeric Arrow buffers."""
+        if _native is None or not hasattr(_native, "sufficient_stats_arrow"):
+            raise RuntimeError(
+                "Arrow sufficient-state execution requires the compiled ace-featureEng Rust extension"
+            )
+        self._native_payload()
+        names = list(getattr(self, "native_required_input_names_", ()))
+        return json.loads(
+            _native.sufficient_stats_arrow(
+                table,
+                json.dumps(names, separators=(",", ":")),
+            )
+        )
+
+    def feature_stats_arrow(self, table: Any) -> dict[str, Any]:
+        """Evaluate the fitted recipe into mergeable ACE State without output columns.
+
+        Numeric Arrow buffers are borrowed in place. Generated feature values are
+        reduced immediately and are never assembled into a rows x features table.
+        """
+        if _native is None or not hasattr(_native, "feature_stats_arrow"):
+            raise RuntimeError(
+                "Arrow feature-state execution requires the compiled ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        return json.loads(_native.feature_stats_arrow(table, recipe))
+
+    @staticmethod
+    def merge_sufficient_states(
+        left: dict[str, Any],
+        right: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Associatively merge two ACE State summaries without raw observations."""
+        if _native is None or not hasattr(_native, "merge_sufficient_stats"):
+            raise RuntimeError(
+                "ACE State merging requires the compiled ace-featureEng Rust extension"
+            )
+        return json.loads(
+            _native.merge_sufficient_stats(
+                json.dumps(left, separators=(",", ":")),
+                json.dumps(right, separators=(",", ":")),
+            )
+        )
+
+    def iter_transform_arrow(self, batches):
+        """Yield transformed Arrow-compatible batches without accumulating them.
+
+        The source may be a database, object-store reader, Arrow dataset scanner,
+        or any iterator whose items implement the Arrow C data interface. Only
+        the fitted recipe's required inputs are touched by the native kernel;
+        the caller controls source-side projection and batch lifetime.
+        """
+        if _native is None or not hasattr(_native, "transform_arrow"):
+            raise RuntimeError(
+                "Arrow-native execution requires the compiled ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        for batch in batches:
+            yield _native.transform_arrow(batch, recipe)
 
     def parquet_info(self, path: str) -> dict[str, Any]:
         """Read only Parquet metadata; no feature columns are decoded."""

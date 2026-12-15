@@ -646,6 +646,7 @@ def _markdown_summary(results: pd.DataFrame, info: dict[str, Any]) -> str:
         "tree_min_features_99pct_gini",
         "tree_low_gini_synergy_count",
         "status",
+        "error",
     ]
     available = [column for column in columns if column in results.columns]
     display = results.loc[:, available].copy()

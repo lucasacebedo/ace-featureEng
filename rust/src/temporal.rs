@@ -22,7 +22,7 @@ fn safe_ratio(num: f64, den: f64) -> f64 {
 }
 
 #[inline]
-fn group_metrics<F>(inputs: &[usize], mut value_at: F, out: &mut [f64])
+pub(crate) fn group_metrics<F>(inputs: &[usize], mut value_at: F, out: &mut [f64])
 where
     F: FnMut(usize) -> f64,
 {
@@ -112,10 +112,7 @@ where
     let momentum = last - first;
     let current_to_mean_ratio = safe_ratio(last, mean);
 
-    let recent_previous_ratio = if width >= recent_n * 2
-        && recent_count > 0
-        && previous_count > 0
-    {
+    let recent_previous_ratio = if width >= recent_n * 2 && recent_count > 0 && previous_count > 0 {
         safe_ratio(
             recent_sum / recent_count as f64,
             previous_sum / previous_count as f64,
@@ -161,6 +158,60 @@ pub fn transform(data: &[f64], rows: usize, cols: usize, groups: &[TemporalGroup
     out
 }
 
+pub fn transform_selected<F>(
+    rows: usize,
+    groups: &[TemporalGroupSpec],
+    selected: &[usize],
+    value_at: F,
+) -> Vec<Vec<f64>>
+where
+    F: Fn(usize, usize) -> f64 + Sync,
+{
+    if rows == 0 || groups.is_empty() || selected.is_empty() {
+        return vec![Vec::new(); selected.len()];
+    }
+
+    let mut by_group = vec![Vec::<(usize, usize)>::new(); groups.len()];
+    for (output_index, &flat_index) in selected.iter().enumerate() {
+        let group_index = flat_index / TEMPORAL_METRIC_COUNT;
+        let metric_index = flat_index % TEMPORAL_METRIC_COUNT;
+        if group_index < by_group.len() {
+            by_group[group_index].push((output_index, metric_index));
+        }
+    }
+
+    let chunks: Vec<Vec<(usize, Vec<f64>)>> = by_group
+        .into_par_iter()
+        .enumerate()
+        .filter(|(_, requested)| !requested.is_empty())
+        .map(|(group_index, requested)| {
+            let group = &groups[group_index];
+            let mut columns = requested
+                .iter()
+                .map(|(output_index, _)| (*output_index, Vec::with_capacity(rows)))
+                .collect::<Vec<_>>();
+            let mut metrics = [0.0_f64; TEMPORAL_METRIC_COUNT];
+            for row in 0..rows {
+                group_metrics(&group.inputs, |input| value_at(input, row), &mut metrics);
+                for ((_, metric_index), (_, column)) in requested.iter().zip(columns.iter_mut()) {
+                    column.push(metrics[*metric_index]);
+                }
+            }
+            columns
+        })
+        .collect();
+
+    let mut output = vec![Vec::new(); selected.len()];
+    for chunk in chunks {
+        for (index, values) in chunk {
+            output[index] = values;
+        }
+    }
+    output
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
 pub fn transform_columns(
     columns: &[Vec<f64>],
     rows: usize,
