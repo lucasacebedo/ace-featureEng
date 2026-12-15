@@ -907,6 +907,23 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         recipe = self._native_payload()
         return _native.transform_arrow(table, recipe)
 
+    def consume_arrow_stats(self, table: Any) -> dict[str, Any]:
+        """Consume generated features into mergeable statistics without materialising them."""
+        if not hasattr(self, "feature_specs_"):
+            raise RuntimeError(
+                "AceFeatureEngineer must be fitted before consume_arrow_stats"
+            )
+        if _native is None or not hasattr(_native, "consume_arrow_stats"):
+            raise RuntimeError(
+                "Fused Arrow feature consumption requires the compiled Rust extension"
+            )
+        result = json.loads(
+            _native.consume_arrow_stats(table, self._native_payload())
+        )
+        result["backend"] = "rust-arrow-fused-sink"
+        result["materialized_features"] = False
+        return result
+
     def transform_stream(self, batches: Any):
         """Yield transformed Arrow C-stream batches with bounded memory.
 

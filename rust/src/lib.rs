@@ -129,6 +129,15 @@ fn transform_arrow<'py>(
 }
 
 
+
+#[pyfunction]
+fn consume_arrow_stats(
+    table: PyTable,
+    recipe_json: &str,
+) -> PyResult<String> {
+    arrow_exec::consume_arrow_stats(table, recipe_json)
+}
+
 #[pyfunction]
 #[pyo3(signature = (
     table,
@@ -189,6 +198,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(transform_temporal_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_arrow, module)?)?;
     module.add_function(wrap_pyfunction!(benchmark_arrow_scale, module)?)?;
+    module.add_function(wrap_pyfunction!(consume_arrow_stats, module)?)?;
     module.add_function(wrap_pyfunction!(parquet_info, module)?)?;
     module.add_function(wrap_pyfunction!(calibrate_parquet, module)?)?;
     module.add_function(wrap_pyfunction!(transform_parquet_to_file, module)?)?;

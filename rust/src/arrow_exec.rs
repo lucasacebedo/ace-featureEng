@@ -183,6 +183,63 @@ pub struct ScaleProbe {
     pub rows_per_second: f64,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct FeatureSinkStats {
+    pub name: String,
+    pub finite: u64,
+    pub missing: u64,
+    pub sum: f64,
+    pub sumsq: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+impl FeatureSinkStats {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            finite: 0,
+            missing: 0,
+            sum: 0.0,
+            sumsq: 0.0,
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+        }
+    }
+
+    #[inline]
+    fn update(&mut self, value: f64) {
+        if value.is_finite() {
+            self.finite += 1;
+            self.sum += value;
+            self.sumsq += value * value;
+            self.min = self.min.min(value);
+            self.max = self.max.max(value);
+        } else {
+            self.missing += 1;
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        self.finite += other.finite;
+        self.missing += other.missing;
+        self.sum += other.sum;
+        self.sumsq += other.sumsq;
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ArrowSinkResult {
+    pub rows: u64,
+    pub features: usize,
+    pub elapsed_seconds: f64,
+    pub rows_per_second: f64,
+    pub feature_values_per_second: f64,
+    pub stats: Vec<FeatureSinkStats>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ArrowScaleBenchmark {
     pub physical_rows: u64,
@@ -203,6 +260,9 @@ pub struct ArrowScaleBenchmark {
     pub full_scan_rows_per_second: f64,
     pub full_scan_cells_per_second: f64,
     pub full_scan_estimated_target_seconds: f64,
+    pub fused_sink_rows_per_second: f64,
+    pub fused_sink_feature_values_per_second: f64,
+    pub fused_sink_estimated_target_seconds: f64,
     pub theoretical_raw_input_bytes: u64,
     pub projected_required_input_bytes: u64,
     pub avoided_input_bytes: u64,
@@ -338,6 +398,157 @@ fn required_column_views<'a>(
         columns[index] = Some(column_view(array)?);
     }
     Ok(columns)
+}
+
+#[inline]
+fn spec_value(
+    spec: &FeatureSpec,
+    columns: &[Option<ColumnView<'_>>],
+    row: usize,
+) -> f64 {
+    cpu::compute(spec, |column| {
+        columns
+            .get(column)
+            .and_then(Option::as_ref)
+            .map_or(f64::NAN, |values| values.value(row))
+    })
+}
+
+fn consume_batch_stats(
+    batch: &RecordBatch,
+    specs: &[FeatureSpec],
+) -> Result<Vec<FeatureSinkStats>, String> {
+    let required = required_inputs(specs, &[]);
+    let columns = required_column_views(batch, batch.num_columns(), &required)?;
+    let rows = batch.num_rows();
+    Ok(specs
+        .par_iter()
+        .map(|spec| {
+            let mut stats = FeatureSinkStats::new(&spec.name);
+            let one = spec.inputs.first().copied();
+            let two = if spec.inputs.len() >= 2 {
+                Some((spec.inputs[0], spec.inputs[1]))
+            } else {
+                None
+            };
+            match (spec.operator, one, two) {
+                (Operator::SignedLog1p, Some(input), _) => {
+                    if let Some(values) = columns
+                        .get(input)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64)
+                    {
+                        for &value in values.iter().take(rows) {
+                            stats.update(cpu::signed_log1p_fast(value));
+                        }
+                        return stats;
+                    }
+                }
+                (Operator::MissingFlag, Some(input), _) => {
+                    if columns
+                        .get(input)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64)
+                        .is_some()
+                    {
+                        stats.finite = rows as u64;
+                        stats.sum = 0.0;
+                        stats.sumsq = 0.0;
+                        stats.min = 0.0;
+                        stats.max = 0.0;
+                        return stats;
+                    }
+                }
+                (Operator::PositiveFlag, Some(input), _) => {
+                    if let Some(values) = columns
+                        .get(input)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64)
+                    {
+                        for &value in values.iter().take(rows) {
+                            stats.update(f64::from(value > 0.0));
+                        }
+                        return stats;
+                    }
+                }
+                (Operator::Difference, _, Some((left, right))) => {
+                    let left_values = columns
+                        .get(left)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64);
+                    let right_values = columns
+                        .get(right)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64);
+                    if let (Some(left_values), Some(right_values)) = (left_values, right_values) {
+                        for (&left, &right) in left_values.iter().zip(right_values).take(rows) {
+                            stats.update(left - right);
+                        }
+                        return stats;
+                    }
+                }
+                (Operator::Product, _, Some((left, right))) => {
+                    let left_values = columns
+                        .get(left)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64);
+                    let right_values = columns
+                        .get(right)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64);
+                    if let (Some(left_values), Some(right_values)) = (left_values, right_values) {
+                        for (&left, &right) in left_values.iter().zip(right_values).take(rows) {
+                            stats.update(left * right);
+                        }
+                        return stats;
+                    }
+                }
+                _ => {}
+            }
+            for row in 0..rows {
+                stats.update(spec_value(spec, &columns, row));
+            }
+            stats
+        })
+        .collect())
+}
+
+fn replay_sink(
+    batches: &[RecordBatch],
+    specs: &[FeatureSpec],
+    target_rows: u64,
+    batch_rows: usize,
+) -> Result<(f64, u64, Vec<FeatureSinkStats>), String> {
+    if batches.is_empty() || target_rows == 0 {
+        return Ok((0.0, 0, specs.iter().map(|spec| FeatureSinkStats::new(&spec.name)).collect()));
+    }
+    let started = Instant::now();
+    let mut processed = 0_u64;
+    let mut total: Vec<FeatureSinkStats> =
+        specs.iter().map(|spec| FeatureSinkStats::new(&spec.name)).collect();
+    while processed < target_rows {
+        for batch in batches {
+            if processed >= target_rows {
+                break;
+            }
+            let mut offset = 0usize;
+            while offset < batch.num_rows() && processed < target_rows {
+                let remaining = (target_rows - processed) as usize;
+                let take = batch_rows.min(batch.num_rows() - offset).min(remaining);
+                if take == 0 {
+                    break;
+                }
+                let slice = batch.slice(offset, take);
+                let local = consume_batch_stats(&slice, specs)?;
+                for (target, source) in total.iter_mut().zip(&local) {
+                    target.merge(source);
+                }
+                processed += take as u64;
+                offset += take;
+            }
+        }
+    }
+    Ok((started.elapsed().as_secs_f64().max(1.0e-9), processed, total))
 }
 
 fn generated_columns(
@@ -764,6 +975,48 @@ fn scan_all_columns(
     ))
 }
 
+pub fn consume_arrow_stats(
+    table: PyTable,
+    recipe_json: &str,
+) -> PyResult<String> {
+    let RecipePayload {
+        expected_names,
+        specs,
+        groups: _,
+        selected_temporal: _,
+        generated_names: _,
+        keep_original: _,
+    } = parse_recipe(recipe_json)?;
+    let (batches, schema) = table.into_inner();
+    let positions =
+        expected_positions(schema.as_ref(), &expected_names).map_err(PyValueError::new_err)?;
+    let ordered_batches = batches
+        .into_iter()
+        .map(|batch| batch.project(&positions).map_err(|error| error.to_string()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(PyRuntimeError::new_err)?;
+    let rows: u64 = ordered_batches.iter().map(|batch| batch.num_rows() as u64).sum();
+    let started = Instant::now();
+    let mut total: Vec<FeatureSinkStats> =
+        specs.iter().map(|spec| FeatureSinkStats::new(&spec.name)).collect();
+    for batch in &ordered_batches {
+        let local = consume_batch_stats(batch, &specs).map_err(PyRuntimeError::new_err)?;
+        for (target, source) in total.iter_mut().zip(&local) {
+            target.merge(source);
+        }
+    }
+    let elapsed = started.elapsed().as_secs_f64().max(1.0e-9);
+    serde_json::to_string(&ArrowSinkResult {
+        rows,
+        features: specs.len(),
+        elapsed_seconds: elapsed,
+        rows_per_second: rows as f64 / elapsed,
+        feature_values_per_second: rows as f64 * specs.len() as f64 / elapsed,
+        stats: total,
+    })
+    .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
 pub fn benchmark_arrow_scale(
     table: PyTable,
     recipe_json: &str,
@@ -880,6 +1133,21 @@ pub fn benchmark_arrow_scale(
     let full_scan_estimated_target_seconds =
         target_rows as f64 / full_scan_rows_per_second.max(1.0e-9);
 
+    let sink_probe_rows = probe_target.min(5_000_000);
+    let (sink_seconds, sink_rows, _) = replay_sink(
+        &ordered_batches,
+        &specs,
+        sink_probe_rows,
+        best_batch_rows,
+    )
+    .map_err(PyRuntimeError::new_err)?;
+    let fused_sink_rows_per_second =
+        sink_rows as f64 / sink_seconds.max(1.0e-9);
+    let fused_sink_feature_values_per_second =
+        fused_sink_rows_per_second * specs.len() as f64;
+    let fused_sink_estimated_target_seconds =
+        target_rows as f64 / fused_sink_rows_per_second.max(1.0e-9);
+
     let mut measured_target_seconds = None;
     let mut measured_target_rows_per_second = None;
     if execute_if_estimated_under > 0.0
@@ -933,6 +1201,9 @@ pub fn benchmark_arrow_scale(
         full_scan_rows_per_second,
         full_scan_cells_per_second,
         full_scan_estimated_target_seconds,
+        fused_sink_rows_per_second,
+        fused_sink_feature_values_per_second,
+        fused_sink_estimated_target_seconds,
         theoretical_raw_input_bytes,
         projected_required_input_bytes,
         avoided_input_bytes,
