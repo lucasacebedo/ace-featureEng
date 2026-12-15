@@ -128,7 +128,6 @@ fn transform_arrow<'py>(
     arrow_exec::transform_arrow(py, table, recipe_json)
 }
 
-
 #[pyfunction]
 #[pyo3(signature = (
     table,

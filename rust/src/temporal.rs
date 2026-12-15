@@ -112,10 +112,7 @@ where
     let momentum = last - first;
     let current_to_mean_ratio = safe_ratio(last, mean);
 
-    let recent_previous_ratio = if width >= recent_n * 2
-        && recent_count > 0
-        && previous_count > 0
-    {
+    let recent_previous_ratio = if width >= recent_n * 2 && recent_count > 0 && previous_count > 0 {
         safe_ratio(
             recent_sum / recent_count as f64,
             previous_sum / previous_count as f64,
@@ -183,11 +180,7 @@ where
                 .map(|column| column.iter_mut())
                 .collect::<Vec<_>>();
             for row in 0..rows {
-                group_metrics(
-                    &group.inputs,
-                    |input| value_at(input, row),
-                    &mut metrics,
-                );
+                group_metrics(&group.inputs, |input| value_at(input, row), &mut metrics);
                 for (iterator, value) in output_iters.iter_mut().zip(metrics) {
                     if let Some(slot) = iterator.next() {
                         *slot = value;
@@ -198,6 +191,7 @@ where
     output
 }
 
+#[allow(dead_code)]
 pub fn transform_columns(
     columns: &[Vec<f64>],
     rows: usize,

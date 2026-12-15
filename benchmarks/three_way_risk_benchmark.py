@@ -82,7 +82,7 @@ def _retry_openml_cache(spec: RiskDataset):
         if cache_file.exists():
             try:
                 cache_file.unlink()
-            except OSError:
+            except OSError as exc:
                 raise first from exc
             return load_dataset(spec)
         raise

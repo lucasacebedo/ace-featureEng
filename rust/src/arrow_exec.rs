@@ -452,7 +452,7 @@ fn generated_columns(
         .collect();
 
     if !groups.is_empty() && !selected_temporal.is_empty() {
-        let temporal = temporal::transform_accessor(rows, groups, &value_at);
+        let temporal = temporal::transform_accessor(rows, groups, value_at);
         let selected: std::collections::HashSet<usize> =
             selected_temporal.iter().copied().collect();
         for (index, values) in temporal.into_iter().enumerate() {
@@ -664,6 +664,7 @@ pub fn calibrate_parquet(path: &str, recipe_json: &str, sample_rows: usize) -> P
 }
 
 
+#[allow(clippy::too_many_arguments)]
 fn replay_batches(
     batches: &[RecordBatch],
     specs: &[FeatureSpec],
@@ -711,13 +712,14 @@ fn replay_batches(
             }
         }
     }
-    Ok((started.elapsed().as_secs_f64().max(1.0e-9), processed, checksum))
+    Ok((
+        started.elapsed().as_secs_f64().max(1.0e-9),
+        processed,
+        checksum,
+    ))
 }
 
-fn scan_all_columns(
-    batches: &[RecordBatch],
-    target_rows: u64,
-) -> Result<(f64, u64, f64), String> {
+fn scan_all_columns(batches: &[RecordBatch], target_rows: u64) -> Result<(f64, u64, f64), String> {
     if batches.is_empty() || target_rows == 0 {
         return Ok((0.0, 0, 0.0));
     }
@@ -782,7 +784,9 @@ pub fn benchmark_arrow_scale(
     } = parse_recipe(recipe_json)?;
     let (batches, schema) = table.into_inner();
     if batches.is_empty() {
-        return Err(PyValueError::new_err("Arrow benchmark requires at least one batch"));
+        return Err(PyValueError::new_err(
+            "Arrow benchmark requires at least one batch",
+        ));
     }
     let positions =
         expected_positions(schema.as_ref(), &expected_names).map_err(PyValueError::new_err)?;
@@ -824,14 +828,17 @@ pub fn benchmark_arrow_scale(
         .max(1);
     let candidates = [2_048usize, 8_192, 32_768, 65_536, 131_072, 262_144];
     let mut probes = Vec::new();
-    let mut best_batch_rows = max_batch.min(32_768).max(1);
+    let mut best_batch_rows = max_batch.clamp(1, 32_768);
     let mut best_rows_per_second = 0.0_f64;
     let mut best_seconds = f64::INFINITY;
     let mut checksum = 0.0_f64;
 
     for candidate in candidates {
         let batch_rows = candidate.min(max_batch).max(1);
-        if probes.iter().any(|probe: &ScaleProbe| probe.batch_rows == batch_rows) {
+        if probes
+            .iter()
+            .any(|probe: &ScaleProbe| probe.batch_rows == batch_rows)
+        {
             continue;
         }
         let (seconds, processed, local_checksum) = replay_batches(
@@ -861,7 +868,9 @@ pub fn benchmark_arrow_scale(
     }
 
     if best_rows_per_second <= 0.0 {
-        return Err(PyRuntimeError::new_err("Arrow scale benchmark produced zero throughput"));
+        return Err(PyRuntimeError::new_err(
+            "Arrow scale benchmark produced zero throughput",
+        ));
     }
     let estimated_target_seconds = target_rows as f64 / best_rows_per_second;
 
@@ -870,13 +879,10 @@ pub fn benchmark_arrow_scale(
     // sparse FeatureGraph path that projects unused columns away.
     let full_scan_probe = probe_target.min(1_000_000);
     let (full_scan_seconds, full_scan_rows, full_scan_checksum) =
-        scan_all_columns(&ordered_batches, full_scan_probe)
-            .map_err(PyRuntimeError::new_err)?;
+        scan_all_columns(&ordered_batches, full_scan_probe).map_err(PyRuntimeError::new_err)?;
     checksum += full_scan_checksum;
-    let full_scan_rows_per_second =
-        full_scan_rows as f64 / full_scan_seconds.max(1.0e-9);
-    let full_scan_cells_per_second =
-        full_scan_rows_per_second * physical_columns as f64;
+    let full_scan_rows_per_second = full_scan_rows as f64 / full_scan_seconds.max(1.0e-9);
+    let full_scan_cells_per_second = full_scan_rows_per_second * physical_columns as f64;
     let full_scan_estimated_target_seconds =
         target_rows as f64 / full_scan_rows_per_second.max(1.0e-9);
 
@@ -908,11 +914,9 @@ pub fn benchmark_arrow_scale(
         .map_err(|_| PyValueError::new_err("required column count does not fit u64"))?;
     let target_cells = target_rows.saturating_mul(target_columns_u64);
     let theoretical_raw_input_bytes = target_cells.saturating_mul(8);
-    let projected_required_input_bytes = target_rows
-        .saturating_mul(required_u64)
-        .saturating_mul(8);
-    let avoided_input_bytes = theoretical_raw_input_bytes
-        .saturating_sub(projected_required_input_bytes);
+    let projected_required_input_bytes = target_rows.saturating_mul(required_u64).saturating_mul(8);
+    let avoided_input_bytes =
+        theoretical_raw_input_bytes.saturating_sub(projected_required_input_bytes);
 
     serde_json::to_string(&ArrowScaleBenchmark {
         physical_rows,

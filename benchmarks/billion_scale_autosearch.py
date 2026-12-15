@@ -170,15 +170,20 @@ def search(
             best = row
         else:
             best_feasible = bool(best["within_latency_gate"])
-            if within_gate and not best_feasible:
-                best = row
-            elif within_gate == best_feasible and (
-                objective > best["objective"] + 1e-12
-                or (
-                    abs(objective - best["objective"]) <= 1e-12
-                    and estimated < best["estimated_target_seconds"]
+            replace_best = (
+                within_gate
+                and not best_feasible
+            ) or (
+                within_gate == best_feasible
+                and (
+                    objective > best["objective"] + 1e-12
+                    or (
+                        abs(objective - best["objective"]) <= 1e-12
+                        and estimated < best["estimated_target_seconds"]
+                    )
                 )
-            ):
+            )
+            if replace_best:
                 best = row
         print(json.dumps({k: v for k, v in row.items() if k != "scale"}), flush=True)
     assert best is not None
