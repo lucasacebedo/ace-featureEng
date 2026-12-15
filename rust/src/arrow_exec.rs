@@ -479,6 +479,129 @@ pub fn transform_arrow<'py>(
     PyTable::try_new(output_batches, final_schema)?.into_arro3(py)
 }
 
+fn feature_stats_ordered_batch(
+    batch: &RecordBatch,
+    specs: &[FeatureSpec],
+    groups: &[TemporalGroupSpec],
+    selected_temporal: &[usize],
+) -> Result<Vec<NumericSketch>, String> {
+    let required = required_inputs(specs, groups);
+    let columns = required_column_views(batch, batch.num_columns(), &required)?;
+    let rows = batch.num_rows();
+
+    let mut output: Vec<NumericSketch> = specs
+        .par_iter()
+        .map(|spec| {
+            let mut summary = NumericSketch::default();
+            for row in 0..rows {
+                summary.update(cpu::compute(spec, |column| {
+                    view_value(&columns, column, row)
+                }));
+            }
+            summary
+        })
+        .collect();
+
+    if groups.is_empty() || selected_temporal.is_empty() {
+        return Ok(output);
+    }
+
+    let mut by_group = vec![Vec::<(usize, usize)>::new(); groups.len()];
+    for (output_index, &flat_index) in selected_temporal.iter().enumerate() {
+        let group_index = flat_index / temporal::TEMPORAL_METRIC_COUNT;
+        let metric_index = flat_index % temporal::TEMPORAL_METRIC_COUNT;
+        if group_index >= groups.len() {
+            return Err(format!(
+                "Temporal output index {flat_index} refers to missing group {group_index}"
+            ));
+        }
+        by_group[group_index].push((output_index, metric_index));
+    }
+
+    let group_stats: Vec<Vec<(usize, NumericSketch)>> = by_group
+        .into_par_iter()
+        .enumerate()
+        .filter(|(_, requested)| !requested.is_empty())
+        .map(|(group_index, requested)| {
+            let group = &groups[group_index];
+            let mut summaries = requested
+                .iter()
+                .map(|(output_index, _)| (*output_index, NumericSketch::default()))
+                .collect::<Vec<_>>();
+            let mut metrics = [0.0_f64; temporal::TEMPORAL_METRIC_COUNT];
+            for row in 0..rows {
+                temporal::group_metrics(
+                    &group.inputs,
+                    |input| view_value(&columns, input, row),
+                    &mut metrics,
+                );
+                for ((_, metric_index), (_, summary)) in
+                    requested.iter().zip(summaries.iter_mut())
+                {
+                    summary.update(metrics[*metric_index]);
+                }
+            }
+            summaries
+        })
+        .collect();
+
+    let mut temporal_stats = vec![NumericSketch::default(); selected_temporal.len()];
+    for group in group_stats {
+        for (index, summary) in group {
+            temporal_stats[index] = summary;
+        }
+    }
+    output.extend(temporal_stats);
+    Ok(output)
+}
+
+pub fn feature_stats_arrow(table: PyTable, recipe_json: &str) -> PyResult<String> {
+    let RecipePayload {
+        expected_names,
+        specs,
+        groups,
+        selected_temporal,
+        generated_names,
+        keep_original: _,
+    } = parse_recipe(recipe_json)?;
+
+    if generated_names.len() != specs.len() + selected_temporal.len() {
+        return Err(PyValueError::new_err(
+            "Generated feature names do not match regular + temporal outputs",
+        ));
+    }
+
+    let (batches, schema) = table.into_inner();
+    let positions =
+        expected_positions(schema.as_ref(), &expected_names).map_err(PyValueError::new_err)?;
+    let mut stats = vec![NumericSketch::default(); generated_names.len()];
+    let mut rows = 0usize;
+
+    for batch in batches {
+        let ordered = batch
+            .project(&positions)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        rows = rows.saturating_add(ordered.num_rows());
+        let batch_stats = feature_stats_ordered_batch(
+            &ordered,
+            &specs,
+            &groups,
+            &selected_temporal,
+        )
+        .map_err(PyRuntimeError::new_err)?;
+        for (target, source) in stats.iter_mut().zip(&batch_stats) {
+            target.merge(source);
+        }
+    }
+
+    serde_json::to_string(&MatrixSketch {
+        rows,
+        columns: generated_names.len(),
+        stats,
+    })
+    .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
 pub fn sufficient_stats_arrow(table: PyTable, names_json: &str) -> PyResult<String> {
     let requested: Vec<String> = serde_json::from_str(names_json)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;

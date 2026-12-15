@@ -180,6 +180,11 @@ fn sufficient_stats_arrow(table: PyTable, names_json: &str) -> PyResult<String> 
 }
 
 #[pyfunction]
+fn feature_stats_arrow(table: PyTable, recipe_json: &str) -> PyResult<String> {
+    arrow_exec::feature_stats_arrow(table, recipe_json)
+}
+
+#[pyfunction]
 fn merge_sufficient_stats(left_json: &str, right_json: &str) -> PyResult<String> {
     let left: state::MatrixSketch = serde_json::from_str(left_json)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
@@ -224,6 +229,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(transform_temporal_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_arrow, module)?)?;
     module.add_function(wrap_pyfunction!(sufficient_stats_arrow, module)?)?;
+    module.add_function(wrap_pyfunction!(feature_stats_arrow, module)?)?;
     module.add_function(wrap_pyfunction!(merge_sufficient_stats, module)?)?;
     module.add_function(wrap_pyfunction!(parquet_info, module)?)?;
     module.add_function(wrap_pyfunction!(calibrate_parquet, module)?)?;

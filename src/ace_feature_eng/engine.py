@@ -985,6 +985,19 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             )
         )
 
+    def feature_stats_arrow(self, table: Any) -> dict[str, Any]:
+        """Evaluate the fitted recipe into mergeable ACE State without output columns.
+
+        Numeric Arrow buffers are borrowed in place. Generated feature values are
+        reduced immediately and are never assembled into a rows x features table.
+        """
+        if _native is None or not hasattr(_native, "feature_stats_arrow"):
+            raise RuntimeError(
+                "Arrow feature-state execution requires the compiled ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        return json.loads(_native.feature_stats_arrow(table, recipe))
+
     @staticmethod
     def merge_sufficient_states(
         left: dict[str, Any],
