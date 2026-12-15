@@ -60,7 +60,6 @@ impl NumericSketch {
         self.min = self.min.min(other.min);
         self.max = self.max.max(other.max);
     }
-
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -110,7 +109,6 @@ pub fn summarize(data: &[f64], rows: usize, cols: usize) -> MatrixSketch {
     }
 }
 
-
 pub fn summarize_features(
     data: &[f64],
     rows: usize,
@@ -132,9 +130,8 @@ pub fn summarize_features(
             || vec![NumericSketch::default(); specs.len()],
             |mut local, row| {
                 for (index, spec) in specs.iter().enumerate() {
-                    let value = cpu::compute(spec, |column| {
-                        row.get(column).copied().unwrap_or(f64::NAN)
-                    });
+                    let value =
+                        cpu::compute(spec, |column| row.get(column).copied().unwrap_or(f64::NAN));
                     local[index].update(value);
                 }
                 local
@@ -208,16 +205,7 @@ mod tests {
 
     #[test]
     fn merged_sketch_matches_single_pass() {
-        let data = [
-            1.0,
-            10.0,
-            2.0,
-            f64::NAN,
-            3.0,
-            30.0,
-            4.0,
-            40.0,
-        ];
+        let data = [1.0, 10.0, 2.0, f64::NAN, 3.0, 30.0, 4.0, 40.0];
         let full = summarize(&data, 4, 2);
         let first = summarize(&data[..4], 2, 2);
         let second = summarize(&data[4..], 2, 2);

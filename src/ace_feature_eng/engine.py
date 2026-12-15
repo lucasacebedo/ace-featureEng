@@ -593,22 +593,15 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
                 selection_specs,
                 max_keep=final_cap,
             )
-            selected = set(selected_order)
-            for index in ranked_full:
-                if len(selected) >= final_cap:
-                    break
-                if index not in selected:
-                    selected.add(index)
-                    selected_order.append(index)
-            for index in range(len(discovered_names)):
-                if len(selected) >= min(final_cap, 8):
-                    break
-                if index not in selected:
-                    selected.add(index)
-                    selected_order.append(index)
-            selected_order = [
-                i for i in range(len(discovered_names)) if i in selected
-            ]
+            # A full output budget is not a quality objective. Do not
+            # re-add candidates that complementarity deliberately rejected:
+            # doing so restores duplicate signal and unnecessary source I/O.
+            if not selected_order:
+                if ranked_full:
+                    selected_order = [ranked_full[0]]
+                elif discovered_names:
+                    selected_order = [0]
+            selected_order = list(dict.fromkeys(selected_order))[:final_cap]
         else:
             discovered_names = [str(spec["name"]) for spec in specs] + all_temporal_names
             selected_order = list(range(min(final_cap, len(discovered_names))))
@@ -628,6 +621,25 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         self.generated_feature_names_ = [
             str(spec["name"]) for spec in self.feature_specs_
         ] + self.temporal_output_names_
+        selected_sources = {
+            int(index)
+            for spec in self.feature_specs_
+            for index in spec.get("inputs", [])
+        }
+        for temporal_index in selected_temporal:
+            if temporal_groups:
+                group_index = min(
+                    temporal_index // max(len(TEMPORAL_METRICS), 1),
+                    len(temporal_groups) - 1,
+                )
+                selected_sources.update(
+                    int(index) for index in temporal_groups[group_index].inputs
+                )
+        self.selected_source_indices_ = np.asarray(
+            sorted(selected_sources),
+            dtype=np.int64,
+        )
+        self.selected_source_count_ = int(len(selected_sources))
 
         calibration_rows = min(len(frame), 2_048)
         t_stage = time.perf_counter()

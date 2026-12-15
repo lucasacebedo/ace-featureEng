@@ -61,10 +61,7 @@ fn plan_feature_specs(
 }
 
 #[pyfunction]
-fn sufficient_stats_cpu(
-    py: Python<'_>,
-    x: PyReadonlyArray2<'_, f64>,
-) -> PyResult<String> {
+fn sufficient_stats_cpu(py: Python<'_>, x: PyReadonlyArray2<'_, f64>) -> PyResult<String> {
     let shape = x.shape();
     let rows = shape[0];
     let cols = shape[1];
@@ -79,8 +76,7 @@ fn sufficient_stats_cpu(
             .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
         py.detach(|| state::summarize(data, rows, cols))
     };
-    serde_json::to_string(&summary)
-        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    serde_json::to_string(&summary).map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 #[pyfunction]
@@ -190,8 +186,7 @@ fn merge_sufficient_stats(left_json: &str, right_json: &str) -> PyResult<String>
     let right: state::MatrixSketch = serde_json::from_str(right_json)
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     let merged = state::merge(&left, &right).map_err(PyValueError::new_err)?;
-    serde_json::to_string(&merged)
-        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    serde_json::to_string(&merged).map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 #[pyfunction]

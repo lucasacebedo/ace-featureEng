@@ -112,15 +112,14 @@ where
     let momentum = last - first;
     let current_to_mean_ratio = safe_ratio(last, mean);
 
-    let recent_previous_ratio =
-        if width >= recent_n * 2 && recent_count > 0 && previous_count > 0 {
+    let recent_previous_ratio = if width >= recent_n * 2 && recent_count > 0 && previous_count > 0 {
         safe_ratio(
             recent_sum / recent_count as f64,
             previous_sum / previous_count as f64,
         )
-        } else {
-            f64::NAN
-        };
+    } else {
+        f64::NAN
+    };
 
     out.copy_from_slice(&[
         mean,
@@ -212,6 +211,7 @@ where
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 pub fn transform_columns(
     columns: &[Vec<f64>],
     rows: usize,
