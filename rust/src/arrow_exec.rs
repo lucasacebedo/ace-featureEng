@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Float64Array, RecordBatch, RecordBatchReader, StringArray,
+    Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+    Int64Array, RecordBatch, RecordBatchReader, StringArray, UInt8Array, UInt16Array, UInt32Array,
+    UInt64Array,
 };
 use arrow_cast::cast;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -13,6 +15,7 @@ use parquet::arrow::{ArrowWriter, ProjectionMask};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3_arrow::PyTable;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::cpu;
@@ -124,6 +127,149 @@ fn array_to_f64(array: &ArrayRef) -> Result<Vec<f64>, String> {
         .collect())
 }
 
+
+enum ColumnView<'a> {
+    Boolean(&'a BooleanArray),
+    Float32(&'a Float32Array),
+    Float64(&'a Float64Array),
+    Int8(&'a Int8Array),
+    Int16(&'a Int16Array),
+    Int32(&'a Int32Array),
+    Int64(&'a Int64Array),
+    UInt8(&'a UInt8Array),
+    UInt16(&'a UInt16Array),
+    UInt32(&'a UInt32Array),
+    UInt64(&'a UInt64Array),
+    Owned(Vec<f64>),
+}
+
+impl<'a> ColumnView<'a> {
+    fn from_array(array: &'a ArrayRef) -> Result<Self, String> {
+        if let Some(values) = array.as_any().downcast_ref::<Float64Array>() {
+            return Ok(Self::Float64(values));
+        }
+        if let Some(values) = array.as_any().downcast_ref::<Float32Array>() {
+            return Ok(Self::Float32(values));
+        }
+        if let Some(values) = array.as_any().downcast_ref::<Int64Array>() {
+            return Ok(Self::Int64(values));
+        }
+        if let Some(values) = array.as_any().downcast_ref::<Int32Array>() {
+            return Ok(Self::Int32(values));
+        }
+        if let Some(values) = array.as_any().downcast_ref::<Int16Array>() {
+            return Ok(Self::Int16(values));
+        }
+        if let Some(values) = array.as_any().downcast_ref::<Int8Array>() {
+            return Ok(Self::Int8(values));
+        }
+        if let Some(values) = array.as_any().downcast_ref::<UInt64Array>() {
+            return Ok(Self::UInt64(values));
+        }
+        if let Some(values) = array.as_any().downcast_ref::<UInt32Array>() {
+            return Ok(Self::UInt32(values));
+        }
+        if let Some(values) = array.as_any().downcast_ref::<UInt16Array>() {
+            return Ok(Self::UInt16(values));
+        }
+        if let Some(values) = array.as_any().downcast_ref::<UInt8Array>() {
+            return Ok(Self::UInt8(values));
+        }
+        if let Some(values) = array.as_any().downcast_ref::<BooleanArray>() {
+            return Ok(Self::Boolean(values));
+        }
+        Ok(Self::Owned(array_to_f64(array)?))
+    }
+
+    #[inline]
+    fn value(&self, index: usize) -> f64 {
+        match self {
+            Self::Boolean(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(index))
+                }
+            }
+            Self::Float32(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(index))
+                }
+            }
+            Self::Float64(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    values.value(index)
+                }
+            }
+            Self::Int8(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(index))
+                }
+            }
+            Self::Int16(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(index))
+                }
+            }
+            Self::Int32(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(index))
+                }
+            }
+            Self::Int64(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    values.value(index) as f64
+                }
+            }
+            Self::UInt8(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(index))
+                }
+            }
+            Self::UInt16(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(index))
+                }
+            }
+            Self::UInt32(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    f64::from(values.value(index))
+                }
+            }
+            Self::UInt64(values) => {
+                if values.is_null(index) {
+                    f64::NAN
+                } else {
+                    values.value(index) as f64
+                }
+            }
+            Self::Owned(values) => values.get(index).copied().unwrap_or(f64::NAN),
+        }
+    }
+
+    fn is_borrowed(&self) -> bool {
+        !matches!(self, Self::Owned(_))
+    }
+}
+
 fn parse_json<T: serde::de::DeserializeOwned>(value: &str, label: &str) -> PyResult<T> {
     serde_json::from_str(value)
         .map_err(|error| PyValueError::new_err(format!("Invalid {label} JSON: {error}")))
@@ -170,44 +316,73 @@ fn required_inputs(specs: &[FeatureSpec], groups: &[TemporalGroupSpec]) -> Vec<u
         .collect()
 }
 
-fn encode_required_columns(
-    batch: &RecordBatch,
+fn required_column_views<'a>(
+    batch: &'a RecordBatch,
     input_width: usize,
     required: &[usize],
-) -> Result<Vec<Vec<f64>>, String> {
-    let mut columns = vec![Vec::new(); input_width];
+) -> Result<Vec<Option<ColumnView<'a>>>, String> {
+    let mut columns: Vec<Option<ColumnView<'a>>> =
+        (0..input_width).map(|_| None).collect();
     for &index in required {
         let array = batch
             .columns()
             .get(index)
             .ok_or_else(|| format!("Feature input index {index} is out of bounds"))?;
-        columns[index] = array_to_f64(array)?;
+        columns[index] = Some(ColumnView::from_array(array)?);
     }
     Ok(columns)
 }
 
+#[inline]
+fn view_value(columns: &[Option<ColumnView<'_>>], column: usize, row: usize) -> f64 {
+    columns
+        .get(column)
+        .and_then(Option::as_ref)
+        .map_or(f64::NAN, |values| values.value(row))
+}
+
 fn generated_columns(
-    columns: &[Vec<f64>],
+    columns: &[Option<ColumnView<'_>>],
     rows: usize,
     specs: &[FeatureSpec],
     groups: &[TemporalGroupSpec],
     selected_temporal: &[usize],
 ) -> Result<Vec<ArrayRef>, String> {
-    let mut output: Vec<ArrayRef> = cpu::transform_columns(columns, rows, specs)
-        .into_iter()
-        .map(|values| Arc::new(Float64Array::from(values)) as ArrayRef)
+    let mut output: Vec<ArrayRef> = specs
+        .par_iter()
+        .map(|spec| {
+            let mut values = Vec::with_capacity(rows);
+            for row in 0..rows {
+                values.push(cpu::compute(spec, |column| {
+                    view_value(columns, column, row)
+                }));
+            }
+            Arc::new(Float64Array::from(values)) as ArrayRef
+        })
         .collect();
 
     if !groups.is_empty() && !selected_temporal.is_empty() {
-        let temporal = temporal::transform_columns(columns, rows, groups);
-        for &index in selected_temporal {
-            let values = temporal
-                .get(index)
-                .ok_or_else(|| format!("Temporal output index {index} is out of bounds"))?;
-            output.push(Arc::new(Float64Array::from(values.clone())) as ArrayRef);
-        }
+        let selected = temporal::transform_selected(
+            rows,
+            groups,
+            selected_temporal,
+            |column, row| view_value(columns, column, row),
+        );
+        output.extend(
+            selected
+                .into_iter()
+                .map(|values| Arc::new(Float64Array::from(values)) as ArrayRef),
+        );
     }
     Ok(output)
+}
+
+fn borrowed_view_count(columns: &[Option<ColumnView<'_>>]) -> usize {
+    columns
+        .iter()
+        .filter_map(Option::as_ref)
+        .filter(|view| view.is_borrowed())
+        .count()
 }
 
 fn output_schema(
@@ -237,7 +412,8 @@ fn transform_ordered_batch(
     keep_original: bool,
 ) -> Result<RecordBatch, String> {
     let required = required_inputs(specs, groups);
-    let columns = encode_required_columns(batch, batch.num_columns(), &required)?;
+    let columns = required_column_views(batch, batch.num_columns(), &required)?;
+    debug_assert!(borrowed_view_count(&columns) <= required.len());
     let mut arrays: Vec<ArrayRef> = if keep_original {
         batch.columns().to_vec()
     } else {

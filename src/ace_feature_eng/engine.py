@@ -881,11 +881,45 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             raise RuntimeError(
                 "AceFeatureEngineer must be fitted before native export"
             )
+
+        specs = [dict(spec) for spec in self.feature_specs_]
+        groups = [group.as_dict() for group in self.temporal_groups_]
+        names = [str(name) for name in self.feature_names_in_]
+
+        # When callers only request generated features, compact the recipe to
+        # the source columns that actually feed a surviving operator. This
+        # turns Parquet/Arrow projection pushdown into the primary scale lever:
+        # unused source columns are never decoded, copied, or transferred.
+        if not self.keep_original:
+            required = sorted(
+                {
+                    int(index)
+                    for spec in specs
+                    for index in spec.get("inputs", [])
+                }
+                | {
+                    int(index)
+                    for group in groups
+                    for index in group.get("inputs", [])
+                }
+            )
+            remap = {old: new for new, old in enumerate(required)}
+            expected_names = [names[index] for index in required]
+            for spec in specs:
+                spec["inputs"] = [remap[int(index)] for index in spec["inputs"]]
+            for group in groups:
+                group["inputs"] = [remap[int(index)] for index in group["inputs"]]
+        else:
+            required = list(range(len(names)))
+            expected_names = names
+
+        self.native_required_input_indices_ = np.asarray(required, dtype=np.int64)
+        self.native_required_input_names_ = tuple(expected_names)
         return json.dumps(
             {
-                "expected_names": [str(name) for name in self.feature_names_in_],
-                "specs": self.feature_specs_,
-                "groups": [group.as_dict() for group in self.temporal_groups_],
+                "expected_names": expected_names,
+                "specs": specs,
+                "groups": groups,
                 "selected_temporal": self.temporal_output_indices_,
                 "generated_names": self.generated_feature_names_,
                 "keep_original": self.keep_original,
@@ -906,6 +940,22 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
             self._enforce_transform_budget(int(rows))
         recipe = self._native_payload()
         return _native.transform_arrow(table, recipe)
+
+    def iter_transform_arrow(self, batches):
+        """Yield transformed Arrow-compatible batches without accumulating them.
+
+        The source may be a database, object-store reader, Arrow dataset scanner,
+        or any iterator whose items implement the Arrow C data interface. Only
+        the fitted recipe's required inputs are touched by the native kernel;
+        the caller controls source-side projection and batch lifetime.
+        """
+        if _native is None or not hasattr(_native, "transform_arrow"):
+            raise RuntimeError(
+                "Arrow-native execution requires the compiled ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        for batch in batches:
+            yield _native.transform_arrow(batch, recipe)
 
     def parquet_info(self, path: str) -> dict[str, Any]:
         """Read only Parquet metadata; no feature columns are decoded."""

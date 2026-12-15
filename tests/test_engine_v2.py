@@ -1,4 +1,5 @@
 import contextlib
+import json
 
 import numpy as np
 import pandas as pd
@@ -255,3 +256,29 @@ def test_transform_builds_categorical_outputs_without_float_replacement_pass():
 
     assert len(result) == len(X)
     assert result.columns[: X.shape[1]].tolist() == X.columns.tolist()
+
+
+def test_native_payload_projects_only_recipe_inputs_when_originals_are_not_requested():
+    eng = AceFeatureEngineer(keep_original=False)
+    eng.feature_names_in_ = np.asarray(["a", "b", "unused"], dtype=object)
+    eng.feature_specs_ = [
+        {
+            "name": "a_over_b",
+            "family": "ratios",
+            "operator": "safe_ratio",
+            "inputs": [0, 1],
+            "depth": 2,
+            "estimated_cardinality": 10,
+            "output_kind": "numeric",
+            "priority": 1.0,
+        }
+    ]
+    eng.temporal_groups_ = []
+    eng.temporal_output_indices_ = []
+    eng.generated_feature_names_ = ["a_over_b"]
+
+    payload = json.loads(eng._native_payload())
+    assert payload["expected_names"] == ["a", "b"]
+    assert payload["specs"][0]["inputs"] == [0, 1]
+    assert "unused" not in payload["expected_names"]
+    np.testing.assert_array_equal(eng.native_required_input_indices_, [0, 1])

@@ -46,7 +46,7 @@ where
 }
 
 #[inline]
-fn compute<F>(spec: &FeatureSpec, value: F) -> f64
+pub(crate) fn compute<F>(spec: &FeatureSpec, value: F) -> f64
 where
     F: Fn(usize) -> f64,
 {
