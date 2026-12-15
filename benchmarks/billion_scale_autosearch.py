@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 
 import numpy as np
+from arro3.core import Array as ArrowArray
+from arro3.core import Table as ArrowTable
 
 from ace_feature_eng import __version__
 
@@ -68,6 +70,51 @@ def _recipe(feature_count: int, cols: int) -> list[dict]:
             }
         )
     return specs
+
+
+def _compact_arrow_sample(
+    matrix: np.ndarray,
+    specs: list[dict],
+    required_cols: list[int],
+) -> tuple[ArrowTable, str, int]:
+    """Build a bounded projected Arrow sample; setup is outside timed execution.
+
+    Each source column is copied once only to turn the row-major calibration
+    matrix into the columnar layout used by production Arrow sources. The
+    benchmark reports these setup bytes and never extrapolates this copy to the
+    target dataset.
+    """
+    remap = {old: new for new, old in enumerate(required_cols)}
+    compact_specs = []
+    arrays = {}
+    setup_bytes = 0
+    names = []
+    for new_index, old_index in enumerate(required_cols):
+        values = np.ascontiguousarray(matrix[:, old_index], dtype=np.float64)
+        setup_bytes += int(values.nbytes)
+        name = f"source_{new_index}"
+        names.append(name)
+        arrays[name] = ArrowArray.from_numpy(values)
+
+    for spec in specs:
+        compact = dict(spec)
+        compact["inputs"] = [remap[int(index)] for index in spec["inputs"]]
+        compact_specs.append(compact)
+
+    table = ArrowTable.from_pydict(arrays)
+    recipe = {
+        "expected_names": names,
+        "specs": compact_specs,
+        "groups": [],
+        "selected_temporal": [],
+        "generated_names": [str(spec["name"]) for spec in compact_specs],
+        "keep_original": False,
+    }
+    return (
+        table,
+        json.dumps(recipe, separators=(",", ":")),
+        setup_bytes,
+    )
 
 
 def _time(fn, repeats: int) -> tuple[float, list[float]]:
@@ -256,11 +303,17 @@ def main() -> int:
     required_cols = sorted(
         {int(column) for spec in specs for column in spec["inputs"]}
     )
+    arrow_table, arrow_recipe_json, arrow_setup_bytes = _compact_arrow_sample(
+        matrix,
+        specs,
+        required_cols,
+    )
 
     # Warm native code and allocators.
     _native.sufficient_stats_cpu(matrix[: min(512, len(matrix))])
     _native.feature_stats_cpu(matrix[: min(512, len(matrix))], specs_json)
     _native.transform_cpu(matrix[: min(512, len(matrix))], specs_json)
+    _native.feature_stats_arrow(arrow_table, arrow_recipe_json)
 
     stats_seconds, stats_runs = _time(
         lambda: _native.sufficient_stats_cpu(matrix),
@@ -276,6 +329,19 @@ def main() -> int:
     )
     feature_state_rows_per_second = (
         args.sample_rows / max(feature_state_seconds, 1e-12)
+    )
+
+    arrow_feature_state_seconds, arrow_feature_state_runs = _time(
+        lambda: _native.feature_stats_arrow(arrow_table, arrow_recipe_json),
+        args.repeats,
+    )
+    arrow_feature_state_rows_per_second = (
+        args.sample_rows / max(arrow_feature_state_seconds, 1e-12)
+    )
+    arrow_required_cells_per_second = (
+        args.sample_rows
+        * len(required_cols)
+        / max(arrow_feature_state_seconds, 1e-12)
     )
 
     logical_state, logical_merge_seconds, logical_rows = _logical_state(
@@ -323,6 +389,9 @@ def main() -> int:
     projected_feature_state_seconds = (
         args.target_rows / max(feature_state_rows_per_second, 1e-12)
     )
+    projected_arrow_feature_state_seconds = (
+        args.target_rows / max(arrow_feature_state_rows_per_second, 1e-12)
+    )
 
     bank_customers = 50_000_000
     bank_months = 24
@@ -335,6 +404,11 @@ def main() -> int:
     )
     incremental_month_state_seconds = projected_feature_state_seconds * (
         bank_customers / args.target_rows
+    )
+    incremental_month_arrow_state_seconds = (
+        projected_arrow_feature_state_seconds
+        * bank_customers
+        / args.target_rows
     )
 
     target_workers_cold = max(
@@ -352,6 +426,13 @@ def main() -> int:
     target_workers_feature_state = max(
         1,
         math.ceil(projected_feature_state_seconds / max(args.target_seconds, 1e-12)),
+    )
+    target_workers_arrow_feature_state = max(
+        1,
+        math.ceil(
+            projected_arrow_feature_state_seconds
+            / max(args.target_seconds, 1e-12)
+        ),
     )
 
     required_bandwidth_full_gbps = (
@@ -391,6 +472,7 @@ def main() -> int:
             "required_source_columns": len(required_cols),
             "required_source_fraction": required_fraction,
             "zero_copy_numpy_input": True,
+            "arrow_columnar_setup_bytes_bounded_not_extrapolated": arrow_setup_bytes,
         },
         "sufficient_statistics": {
             "median_seconds": stats_seconds,
@@ -399,10 +481,21 @@ def main() -> int:
             "projected_full_1b_x_500_seconds": projected_full_scan_seconds,
         },
         "feature_state": {
-            "median_seconds": feature_state_seconds,
-            "runs": feature_state_runs,
-            "rows_per_second": feature_state_rows_per_second,
-            "projected_1b_rows_seconds": projected_feature_state_seconds,
+            "row_major": {
+                "median_seconds": feature_state_seconds,
+                "runs": feature_state_runs,
+                "rows_per_second": feature_state_rows_per_second,
+                "projected_1b_rows_seconds": projected_feature_state_seconds,
+            },
+            "arrow_projected_columnar": {
+                "median_seconds": arrow_feature_state_seconds,
+                "runs": arrow_feature_state_runs,
+                "rows_per_second": arrow_feature_state_rows_per_second,
+                "required_source_cells_per_second": arrow_required_cells_per_second,
+                "projected_1b_rows_seconds": projected_arrow_feature_state_seconds,
+                "source_columns": len(required_cols),
+                "zero_copy_processing": True,
+            },
             "materializes_feature_values": False,
         },
         "hot_state": {
@@ -437,12 +530,14 @@ def main() -> int:
             "projected_24_month_backfill_seconds_single_worker": bank_projected_seconds,
             "projected_one_new_month_seconds_single_worker": incremental_month_seconds,
             "projected_one_new_month_feature_state_seconds_single_worker": incremental_month_state_seconds,
+            "projected_one_new_month_arrow_feature_state_seconds_single_worker": incremental_month_arrow_state_seconds,
         },
         "distributed_target": {
             "target_seconds": args.target_seconds,
             "runner_equivalent_workers_for_cold_1b_x_500": target_workers_cold,
             "runner_equivalent_workers_for_selected_1b_pipeline": target_workers_selected,
             "runner_equivalent_workers_for_1b_feature_state": target_workers_feature_state,
+            "runner_equivalent_workers_for_1b_arrow_feature_state": target_workers_arrow_feature_state,
             "runner_equivalent_workers_for_bank_24_month_backfill": target_workers_bank_backfill,
             "idealized": True,
             "note": (

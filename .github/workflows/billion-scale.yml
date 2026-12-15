@@ -53,7 +53,9 @@ jobs:
           assert result["sample"]["bytes"] <= 256 * 1024**2
           assert result["sample"]["zero_copy_numpy_input"] is True
           assert result["sufficient_statistics"]["cells_per_second"] > 0
-          assert result["feature_state"]["rows_per_second"] > 0
+          assert result["feature_state"]["row_major"]["rows_per_second"] > 0
+          assert result["feature_state"]["arrow_projected_columnar"]["rows_per_second"] > 0
+          assert result["feature_state"]["arrow_projected_columnar"]["zero_copy_processing"] is True
           assert result["feature_state"]["materializes_feature_values"] is False
           assert result["hot_state"]["raw_rows_touched_during_rank"] == 0
           assert result["projection_pushdown"]["projected_pipeline_seconds"] > 0
@@ -102,12 +104,16 @@ jobs:
               print(f"- Sufficient-state throughput: **{state['cells_per_second']/1e9:.3f} B cells/s**")
               print(f"- Best batch size: **{search['best_batch_rows']:,} rows**")
               print(f"- Projected 1B-row selected pipeline (materialized): **{projection['projected_pipeline_seconds']:.2f}s**")
-              print(f"- Projected 1B-row feature-state pass (no feature-value materialization): **{feature_state['projected_1b_rows_seconds']:.2f}s**")
+              print(f"- Projected 1B-row feature-state, row-major: **{feature_state['row_major']['projected_1b_rows_seconds']:.2f}s**")
+              print(f"- Projected 1B-row feature-state, Arrow projected columnar: **{feature_state['arrow_projected_columnar']['projected_1b_rows_seconds']:.2f}s**")
+              print(f"- Arrow required-source throughput: **{feature_state['arrow_projected_columnar']['required_source_cells_per_second']/1e9:.3f} B cells/s**")
               print(f"- Hot 1B-equivalent ACE State rank: **{hot['rank_seconds']*1000:.3f} ms**, raw rows touched: **{hot['raw_rows_touched_during_rank']}**")
               print(f"- Projected 50M x 24-month backfill, one runner: **{bank['projected_24_month_backfill_seconds_single_worker']:.2f}s**")
-              print(f"- Projected next 50M-customer month, one runner: **{bank['projected_one_new_month_seconds_single_worker']:.2f}s**")
+              print(f"- Projected next 50M-customer month, materialized pipeline: **{bank['projected_one_new_month_seconds_single_worker']:.2f}s**")
+              print(f"- Projected next 50M-customer month, Arrow feature-state: **{bank['projected_one_new_month_arrow_feature_state_seconds_single_worker']:.2f}s**")
               print(f"- Cold full 1B x 500 scan lower-bound projection: **{state['projected_full_1b_x_500_seconds']:.2f}s**")
               print(f"- Runner-equivalent workers for selected 1B pipeline <=10s: **{distributed['runner_equivalent_workers_for_selected_1b_pipeline']}**")
+              print(f"- Runner-equivalent workers for Arrow feature-state <=10s: **{distributed['runner_equivalent_workers_for_1b_arrow_feature_state']}**")
               print(f"- Bandwidth needed for a literal full float64 scan in 10s: **{physics['full_scan_required_bandwidth_gb_s_for_target']:.1f} GB/s**")
               print(f"- Bandwidth needed to physically write all 32 float64 outputs in 10s: **{physics['materialized_output_required_bandwidth_gb_s_for_target']:.1f} GB/s**")
               print()
