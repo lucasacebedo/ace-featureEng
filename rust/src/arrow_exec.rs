@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cpu;
 use crate::temporal::{self, TemporalGroupSpec};
-use crate::types::FeatureSpec;
+use crate::types::{FeatureSpec, Operator};
 
 const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
@@ -99,6 +99,13 @@ impl ColumnView<'_> {
 
     fn is_zero_copy(&self) -> bool {
         !matches!(self, Self::Owned(_))
+    }
+
+    fn dense_f64(&self) -> Option<&[f64]> {
+        match self {
+            Self::F64(values) if values.null_count() == 0 => Some(values.values().as_ref()),
+            _ => None,
+        }
     }
 }
 
@@ -346,7 +353,100 @@ fn generated_columns(
             .and_then(Option::as_ref)
             .map_or(f64::NAN, |values| values.value(row))
     };
-    let mut output: Vec<ArrayRef> = cpu::transform_accessor(rows, specs, &value_at)
+
+    let generated: Vec<Vec<f64>> = specs
+        .par_iter()
+        .map(|spec| {
+            let one = spec.inputs.first().copied();
+            let two = if spec.inputs.len() >= 2 {
+                Some((spec.inputs[0], spec.inputs[1]))
+            } else {
+                None
+            };
+            match (spec.operator, one, two) {
+                (Operator::SignedLog1p, Some(input), _) => {
+                    if let Some(values) = columns
+                        .get(input)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64)
+                    {
+                        return values
+                            .iter()
+                            .take(rows)
+                            .map(|&value| cpu::signed_log1p_fast(value))
+                            .collect();
+                    }
+                }
+                (Operator::MissingFlag, Some(input), _) => {
+                    if columns
+                        .get(input)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64)
+                        .is_some()
+                    {
+                        return vec![0.0; rows];
+                    }
+                }
+                (Operator::PositiveFlag, Some(input), _) => {
+                    if let Some(values) = columns
+                        .get(input)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64)
+                    {
+                        return values
+                            .iter()
+                            .take(rows)
+                            .map(|&value| f64::from(value > 0.0))
+                            .collect();
+                    }
+                }
+                (Operator::Difference, _, Some((left, right))) => {
+                    let left_values = columns
+                        .get(left)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64);
+                    let right_values = columns
+                        .get(right)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64);
+                    if let (Some(left_values), Some(right_values)) = (left_values, right_values) {
+                        return left_values
+                            .iter()
+                            .zip(right_values)
+                            .take(rows)
+                            .map(|(&left, &right)| left - right)
+                            .collect();
+                    }
+                }
+                (Operator::Product, _, Some((left, right))) => {
+                    let left_values = columns
+                        .get(left)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64);
+                    let right_values = columns
+                        .get(right)
+                        .and_then(Option::as_ref)
+                        .and_then(ColumnView::dense_f64);
+                    if let (Some(left_values), Some(right_values)) = (left_values, right_values) {
+                        return left_values
+                            .iter()
+                            .zip(right_values)
+                            .take(rows)
+                            .map(|(&left, &right)| left * right)
+                            .collect();
+                    }
+                }
+                _ => {}
+            }
+            let mut output = Vec::with_capacity(rows);
+            for row in 0..rows {
+                output.push(cpu::compute(spec, |column| value_at(column, row)));
+            }
+            output
+        })
+        .collect();
+
+    let mut output: Vec<ArrayRef> = generated
         .into_iter()
         .map(|values| Arc::new(Float64Array::from(values)) as ArrayRef)
         .collect();

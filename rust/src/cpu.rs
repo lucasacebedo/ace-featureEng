@@ -18,7 +18,7 @@ fn signed_log_lut() -> &'static Vec<f64> {
 }
 
 #[inline]
-fn signed_log1p_fast(value: f64) -> f64 {
+pub(crate) fn signed_log1p_fast(value: f64) -> f64 {
     if !value.is_finite() {
         return f64::NAN;
     }
@@ -75,7 +75,7 @@ where
 }
 
 #[inline]
-fn compute<F>(spec: &FeatureSpec, value: F) -> f64
+pub(crate) fn compute<F>(spec: &FeatureSpec, value: F) -> f64
 where
     F: Fn(usize) -> f64,
 {
