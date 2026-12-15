@@ -127,7 +127,6 @@ fn array_to_f64(array: &ArrayRef) -> Result<Vec<f64>, String> {
         .collect())
 }
 
-
 enum ColumnView<'a> {
     Boolean(&'a BooleanArray),
     Float32(&'a Float32Array),
@@ -321,8 +320,7 @@ fn required_column_views<'a>(
     input_width: usize,
     required: &[usize],
 ) -> Result<Vec<Option<ColumnView<'a>>>, String> {
-    let mut columns: Vec<Option<ColumnView<'a>>> =
-        (0..input_width).map(|_| None).collect();
+    let mut columns: Vec<Option<ColumnView<'a>>> = (0..input_width).map(|_| None).collect();
     for &index in required {
         let array = batch
             .columns()
@@ -362,12 +360,10 @@ fn generated_columns(
         .collect();
 
     if !groups.is_empty() && !selected_temporal.is_empty() {
-        let selected = temporal::transform_selected(
-            rows,
-            groups,
-            selected_temporal,
-            |column, row| view_value(columns, column, row),
-        );
+        let selected =
+            temporal::transform_selected(rows, groups, selected_temporal, |column, row| {
+                view_value(columns, column, row)
+            });
         output.extend(
             selected
                 .into_iter()

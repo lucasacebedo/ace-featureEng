@@ -112,17 +112,15 @@ where
     let momentum = last - first;
     let current_to_mean_ratio = safe_ratio(last, mean);
 
-    let recent_previous_ratio = if width >= recent_n * 2
-        && recent_count > 0
-        && previous_count > 0
-    {
+    let recent_previous_ratio =
+        if width >= recent_n * 2 && recent_count > 0 && previous_count > 0 {
         safe_ratio(
             recent_sum / recent_count as f64,
             previous_sum / previous_count as f64,
         )
-    } else {
-        f64::NAN
-    };
+        } else {
+            f64::NAN
+        };
 
     out.copy_from_slice(&[
         mean,
@@ -195,14 +193,8 @@ where
                 .collect::<Vec<_>>();
             let mut metrics = [0.0_f64; TEMPORAL_METRIC_COUNT];
             for row in 0..rows {
-                group_metrics(
-                    &group.inputs,
-                    |input| value_at(input, row),
-                    &mut metrics,
-                );
-                for ((_, metric_index), (_, column)) in
-                    requested.iter().zip(columns.iter_mut())
-                {
+                group_metrics(&group.inputs, |input| value_at(input, row), &mut metrics);
+                for ((_, metric_index), (_, column)) in requested.iter().zip(columns.iter_mut()) {
                     column.push(metrics[*metric_index]);
                 }
             }
@@ -219,6 +211,7 @@ where
     output
 }
 
+#[cfg(test)]
 pub fn transform_columns(
     columns: &[Vec<f64>],
     rows: usize,

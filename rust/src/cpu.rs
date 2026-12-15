@@ -73,7 +73,11 @@ where
                     count += 1;
                 }
             }
-            if count > 0 { sum / count as f64 } else { f64::NAN }
+            if count > 0 {
+                sum / count as f64
+            } else {
+                f64::NAN
+            }
         }
         Operator::Sum => {
             let mut sum = 0.0;
@@ -126,7 +130,7 @@ where
             if observed > 0 { count as f64 } else { f64::NAN }
         }
         Operator::SumRatio => {
-            if spec.inputs.len() < 2 || spec.inputs.len() % 2 != 0 {
+            if spec.inputs.len() < 2 || !spec.inputs.len().is_multiple_of(2) {
                 f64::NAN
             } else {
                 let split = spec.inputs.len() / 2;
@@ -239,6 +243,7 @@ pub fn transform(data: &[f64], rows: usize, cols: usize, specs: &[FeatureSpec]) 
     output
 }
 
+#[cfg(test)]
 pub fn transform_columns(
     columns: &[Vec<f64>],
     rows: usize,
