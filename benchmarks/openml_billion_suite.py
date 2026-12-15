@@ -59,37 +59,25 @@ def _parquet_url(dataset: Any) -> str:
     )
 
 
-def _numeric_feature_names(dataset: Any, schema_names: list[str], target: str) -> list[str]:
+def _numeric_feature_names(schema: pa.Schema, target: str) -> list[str]:
+    """Resolve numeric inputs from Arrow schema only.
+
+    Accessing OpenML dataset.features can trigger a data download in current
+    clients. The billion-scale loader therefore treats Parquet/Arrow metadata
+    as the sole source of physical typing.
+    """
     target_names = {part.strip() for part in str(target).split(",") if part.strip()}
-    metadata: dict[str, tuple[int, int]] = {}
-    features = getattr(dataset, "features", {}) or {}
-    for index, feature in features.items():
-        name = str(getattr(feature, "name", ""))
-        if not name or name in target_names:
+    names: list[str] = []
+    for field in schema:
+        if field.name in target_names:
             continue
-        data_type = str(getattr(feature, "data_type", "")).lower()
-        if data_type not in {"numeric", "real", "integer"}:
-            continue
-        distinct = getattr(feature, "number_of_distinct_values", None)
-        try:
-            distinct_value = int(distinct) if distinct is not None else -1
-        except Exception:
-            distinct_value = -1
-        metadata[name] = (distinct_value, int(index))
-
-    names = [name for name in schema_names if name not in target_names and name in metadata]
-    if not names:
-        # Wide vision datasets are numeric in Parquet even if older OpenML
-        # metadata omitted per-feature typing.
-        names = [name for name in schema_names if name not in target_names]
-
-    names.sort(
-        key=lambda name: (
-            metadata.get(name, (-1, 0))[0],
-            -metadata.get(name, (-1, 0))[1],
-        ),
-        reverse=True,
-    )
+        dtype = field.type
+        if (
+            pa.types.is_integer(dtype)
+            or pa.types.is_floating(dtype)
+            or pa.types.is_decimal(dtype)
+        ):
+            names.append(field.name)
     return names
 
 
@@ -112,8 +100,9 @@ def _read_projected_replay_block(
         cache_type="readahead",
     ) as handle:
         parquet = pq.ParquetFile(handle)
-        schema_names = parquet.schema_arrow.names
-        numeric = _numeric_feature_names(dataset, schema_names, target)
+        arrow_schema = parquet.schema_arrow
+        schema_names = arrow_schema.names
+        numeric = _numeric_feature_names(arrow_schema, target)
         if len(numeric) < columns:
             raise RuntimeError(
                 f"OpenML {dataset_id} has only {len(numeric)} usable input columns; "
