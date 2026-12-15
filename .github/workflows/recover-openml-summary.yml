@@ -1,0 +1,55 @@
+name: recover-openml-billion-summary
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/recover-openml-summary.yml"
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Download baseline summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49667030719             --repo "${{ github.repository }}"             --name openml-billion-summary             --dir recovered
+          cat recovered/openml_billion_summary.json
+      - name: Publish baseline table
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python - <<'PY' > baseline-comment.md
+          import json
+          r=json.load(open("recovered/openml_billion_summary.json"))
+          print("## OpenML 1B x 500 baseline — recovered")
+          print()
+          print(f"- Completed: **{r['datasets_completed']} / {r['target_datasets']}**")
+          if r.get("median_full_kernel_seconds") is not None:
+              print(f"- Median full-graph kernel estimate: **{r['median_full_kernel_seconds']:.2f}s**")
+              print(f"- Worst full-graph kernel estimate: **{r['worst_full_kernel_seconds']:.2f}s**")
+              print(f"- Median selected materialized estimate: **{r['median_selected_materialized_seconds']:.2f}s**")
+              print(f"- All zero-copy: **{r['all_zero_copy']}**")
+          print()
+          print("| OpenML | Dataset | Source shape | Cardinality med/p90 | Full derived | Full kernel 1B | Derived values/s | Selected AUC | Selected materialized 1B |")
+          print("|---:|---|---:|---:|---:|---:|---:|---:|---:|")
+          for row in r.get("rows", []):
+              print(
+                  f"| {row['dataset_id']} | {row['name']} | "
+                  f"{row['source_rows']:,} x {row['source_columns']:,} | "
+                  f"{row['cardinality_median']:.0f}/{row['cardinality_p90']:.0f} | "
+                  f"{row['full_generated']} | {row['full_kernel_seconds']:.2f}s | "
+                  f"{row['full_derived_values_per_second']:,.0f} | "
+                  f"{row['selected_auc']:.4f} | {row['selected_materialized_seconds']:.2f}s |"
+              )
+          PY
+          cat baseline-comment.md
+          gh pr comment "$PR" --body-file baseline-comment.md
