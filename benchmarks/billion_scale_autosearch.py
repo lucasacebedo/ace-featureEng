@@ -94,8 +94,8 @@ def quality_auc(
     return float(roc_auc_score(y[test_idx], score))
 
 
-def candidate_configs() -> list[dict]:
-    return [
+def candidate_configs(only_config: str | None = None) -> list[dict]:
+    configs = [
         {"effort": "fast", "max_features": 24},
         {"effort": "fast", "max_features": 48},
         {"effort": "fast", "max_features": 96},
@@ -104,6 +104,17 @@ def candidate_configs() -> list[dict]:
         {"effort": "balanced", "max_features": 160},
         {"effort": "full", "max_features": 96},
     ]
+    if only_config is None:
+        return configs
+    effort, raw_width = only_config.split(":", 1)
+    width = int(raw_width)
+    selected = [
+        cfg for cfg in configs
+        if cfg["effort"] == effort and cfg["max_features"] == width
+    ]
+    if not selected:
+        raise ValueError(f"Unknown --only-config {only_config!r}")
+    return selected
 
 
 def search(
@@ -114,7 +125,7 @@ def search(
 ) -> tuple[dict, list[dict]]:
     experiments: list[dict] = []
     best: dict | None = None
-    for index, cfg in enumerate(candidate_configs(), start=1):
+    for index, cfg in enumerate(candidate_configs(args.only_config), start=1):
         started = time.perf_counter()
         fe = AceFeatureEngineer(
             backend="rust",
@@ -200,6 +211,11 @@ def main() -> int:
     parser.add_argument("--execute-if-estimated-under", type=float, default=10.0)
     parser.add_argument("--binary-classes", default="3,5")
     parser.add_argument("--seed", type=int, default=20261215)
+    parser.add_argument(
+        "--only-config",
+        default=None,
+        help="Run one autosearch configuration, e.g. full:96.",
+    )
     parser.add_argument(
         "--output",
         type=Path,

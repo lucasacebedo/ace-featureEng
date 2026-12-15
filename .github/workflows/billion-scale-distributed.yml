@@ -1,0 +1,172 @@
+name: billion-scale-distributed
+
+concurrency:
+  group: billion-scale-distributed-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "rust/src/**"
+      - "src/ace_feature_eng/**"
+      - "benchmarks/billion_scale_autosearch.py"
+      - ".github/workflows/billion-scale-distributed.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install -U pip maturin
+      - run: maturin build --release --out dist --interpreter python
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: billion-scale-wheel
+          path: dist/*.whl
+
+  shard:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - shard: 0
+            rows: 166666667
+          - shard: 1
+            rows: 166666667
+          - shard: 2
+            rows: 166666667
+          - shard: 3
+            rows: 166666667
+          - shard: 4
+            rows: 166666666
+          - shard: 5
+            rows: 166666666
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: billion-scale-wheel
+          path: dist
+      - name: Install wheel and benchmark dependencies
+        run: |
+          python -m pip install --force-reinstall dist/*.whl
+          python -m pip install "openml>=0.15,<1" "pyarrow>=20,<21"
+      - name: Execute logical shard
+        shell: bash
+        run: |
+          set -o pipefail
+          python benchmarks/billion_scale_autosearch.py \
+            --dataset-id 554 \
+            --columns 500 \
+            --only-config full:96 \
+            --target-rows ${{ matrix.rows }} \
+            --probe-rows 1000000 \
+            --target-seconds 10 \
+            --execute-if-estimated-under 15 \
+            --output "billion_shard_${{ matrix.shard }}.json" \
+            | tee "billion_shard_${{ matrix.shard }}.log"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: billion-shard-${{ matrix.shard }}
+          path: |
+            billion_shard_${{ matrix.shard }}.json
+            billion_shard_${{ matrix.shard }}.log
+          if-no-files-found: warn
+
+  aggregate:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          pattern: billion-shard-*
+          path: shard-results
+          merge-multiple: true
+      - name: Aggregate 1B gate
+        shell: bash
+        run: |
+          python - <<'PY'
+          import glob, json, pathlib
+          files=sorted(glob.glob('shard-results/billion_shard_*.json'))
+          rows=[]
+          for file in files:
+              payload=json.loads(pathlib.Path(file).read_text())
+              scale=payload['best_scale']
+              best=payload['best']
+              rows.append({
+                  'file': file,
+                  'target_rows': int(payload['target']['rows']),
+                  'auc': float(best['auc']),
+                  'estimated_seconds': float(scale['estimated_target_seconds']),
+                  'measured_seconds': scale.get('measured_target_seconds'),
+                  'rows_per_second': float(scale['rows_per_second']),
+                  'required_input_columns': int(scale['required_input_columns']),
+                  'zero_copy_ratio': float(scale['zero_copy_ratio']),
+              })
+          measured=[float(r['measured_seconds']) for r in rows if r['measured_seconds'] is not None]
+          total_rows=sum(r['target_rows'] for r in rows)
+          max_seconds=max(measured) if len(measured)==6 else None
+          gate=bool(len(rows)==6 and len(measured)==6 and total_rows==1_000_000_000 and max_seconds <= 10.0)
+          result={
+              'shards': rows,
+              'shard_count': len(rows),
+              'target_rows': total_rows,
+              'max_measured_kernel_seconds': max_seconds,
+              'distributed_effective_rows_per_second': (total_rows / max_seconds) if max_seconds else None,
+              'gate_seconds': 10.0,
+              'gate_pass': gate,
+          }
+          pathlib.Path('billion_distributed.json').write_text(json.dumps(result, indent=2))
+          print(json.dumps(result, indent=2))
+          PY
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: billion-scale-distributed-summary
+          path: billion_distributed.json
+      - name: Comment distributed benchmark
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python - <<'PY' > distributed-comment.md
+          import json
+          r=json.load(open('billion_distributed.json'))
+          print('## Billion-scale distributed gate')
+          print()
+          print(f"- Logical target: **{r['target_rows']:,} rows x 500 columns**")
+          print(f"- Shards completed: **{r['shard_count']} / 6**")
+          measured=r['max_measured_kernel_seconds']
+          if measured is None:
+              print('- Measured distributed kernel time: **incomplete**')
+          else:
+              print(f"- Measured distributed kernel time (max shard): **{measured:.2f}s**")
+              print(f"- Effective distributed throughput: **{r['distributed_effective_rows_per_second']:,.0f} rows/s**")
+          print(f"- 10-second gate: **{'PASS' if r['gate_pass'] else 'FAIL'}**")
+          print('- Each shard executes real Arrow buffers with the same validated full/96 FeatureGraph; no 1B-row dataset is materialized.')
+          PY
+          gh pr comment "$PR" --body-file distributed-comment.md
+          test "$(python -c "import json; print('1' if json.load(open('billion_distributed.json'))['gate_pass'] else '0')")" = "1"
