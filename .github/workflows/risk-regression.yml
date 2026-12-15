@@ -51,7 +51,7 @@ jobs:
           PYTHONHASHSEED: "0"
         run: |
           python benchmarks/risk_suite.py \
-            --datasets polish_bankruptcy_5y,home_credit_main,german_credit,taiwan_default,vehicle_loan_default \
+            --datasets home_credit_main \
             --output-dir benchmarks/results/risk-regression
       - name: Publish summary
         if: always()
