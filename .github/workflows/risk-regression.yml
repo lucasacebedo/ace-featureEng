@@ -6,11 +6,19 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/risk-regression.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/risk-regression.yml"
+      - "src/ace_feature_eng/**"
+      - "rust/src/**"
+      - "benchmarks/risk_suite.py"
   workflow_dispatch:
 
 permissions:
   contents: read
   issues: write
+  pull-requests: write
 
 concurrency:
   group: risk-regression-${{ github.ref }}
@@ -28,9 +36,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: python -m pip install --upgrade pip "maturin>=1.16,<2"
       - run: python -m pip install -e ".[risk-benchmark]"
-      - name: Install latest ace-varclus
+      - name: Install validated ace-varclus 0.5.0a4 branch
         run: |
-          git clone --depth 1 https://github.com/lucasacebedo/ace-varclus.git .bench_deps/ace-varclus
+          git clone --depth 1 --branch feat/rust-optimal-binning-a3 https://github.com/lucasacebedo/ace-varclus.git .bench_deps/ace-varclus
           cd .bench_deps/ace-varclus
           python -m pip install -e .
       - name: Run five-dataset regression benchmark
@@ -60,7 +68,7 @@ jobs:
           path: benchmarks/results/risk-regression
           if-no-files-found: warn
       - name: Publish benchmark evidence
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -88,3 +96,24 @@ jobs:
           gh issue create \
             --title "[Risk regression] ${GITHUB_SHA:0:8}" \
             --body-file "$BODY"
+
+      - name: Comment PR benchmark evidence
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          BODY="/tmp/risk_regression_pr.md"
+          {
+            echo "## Five-dataset credit-risk regression gate"
+            echo
+            echo "- ace-featureEng commit: ${{ github.sha }}"
+            echo "- ace-varclus:"
+            git -C .bench_deps/ace-varclus rev-parse HEAD || true
+            echo
+            if [ -f benchmarks/results/risk-regression/SUMMARY.md ]; then
+              cat benchmarks/results/risk-regression/SUMMARY.md
+            fi
+          } > "$BODY"
+          gh pr comment "$PR" --body-file "$BODY"
