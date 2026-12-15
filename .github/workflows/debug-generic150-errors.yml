@@ -1,0 +1,77 @@
+name: debug-generic150-errors
+
+on:
+  pull_request:
+    branches: [feat/billion-streaming-autosearch]
+    paths:
+      - ".github/workflows/debug-generic150-errors.yml"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python -m pip install --upgrade pip "maturin>=1.16,<2"
+      - run: python -m pip install -e ".[risk-benchmark]"
+      - name: Install ace-varclus a4 branch
+        run: |
+          git clone --depth 1 --branch feat/rust-optimal-binning-a3 https://github.com/lucasacebedo/ace-varclus.git .bench_deps/ace-varclus
+          python -m pip install -e .bench_deps/ace-varclus
+      - name: Run failed Generic150 shards with evidence
+        continue-on-error: true
+        env:
+          RAYON_NUM_THREADS: "4"
+          OMP_NUM_THREADS: "4"
+          OPENBLAS_NUM_THREADS: "4"
+          MKL_NUM_THREADS: "4"
+          NUMEXPR_NUM_THREADS: "4"
+          PYTHONHASHSEED: "0"
+        run: |
+          python benchmarks/generic_150_suite.py             --ids "1114,1116,1119,1120,1169,1459,1461,1462,1464,1467,1468,1471,1475,1476,1478,1480,1485,1486,1487,1489,1494,1497,1501,1510,1565,40975,40978,40979,40981,40982,40983,40984,40994,41027,41138,41143,41147,41150,43945,43973,46905,46906,46908,46910,46911,46912,46913,46915,46916,46918"             --output-dir benchmarks/results/generic150-debug
+      - name: Comment exact ACE errors
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          python - <<'PY' > /tmp/generic-errors.md
+          import pandas as pd
+          from pathlib import Path
+          path=Path("benchmarks/results/generic150-debug/datasets.csv")
+          print("## Generic150 exact error diagnosis")
+          print()
+          if not path.exists():
+              print("No datasets.csv produced.")
+          else:
+              df=pd.read_csv(path)
+              err=df.loc[df["status"]=="error"].copy()
+              src=df.loc[df["status"]=="source_error"].copy()
+              ok=df.loc[df["status"]=="ok"].copy()
+              print(f"- ok: **{len(ok)}**")
+              print(f"- ACE errors: **{len(err)}**")
+              print(f"- source errors: **{len(src)}**")
+              print()
+              if len(err):
+                  print("| OpenML | name | stage | type | error |")
+                  print("|---:|---|---|---|---|")
+                  for _, row in err.iterrows():
+                      msg=str(row.get("error","")).replace("|","/").replace("\n"," ")[:220]
+                      print(f"| {int(row['openml_id'])} | {row.get('name','')} | {row.get('error_stage','')} | {row.get('error_type','')} | {msg} |")
+          PY
+          gh pr comment "$PR" --body-file /tmp/generic-errors.md
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: generic150-debug
+          path: benchmarks/results/generic150-debug/*
+          if-no-files-found: warn
