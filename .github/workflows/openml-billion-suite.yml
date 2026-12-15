@@ -70,6 +70,8 @@ jobs:
           python -m pip install --force-reinstall dist/*.whl
           python -m pip install "openml>=0.15,<1" "pyarrow>=20,<21" "fsspec>=2026.1" "requests>=2.32"
       - name: Run real OpenML billion-scale benchmark
+        id: benchmark
+        continue-on-error: true
         shell: bash
         env:
           OPENML_CACHE_DIR: ${{ runner.temp }}/openml-cache
@@ -84,7 +86,25 @@ jobs:
             --probe-rows 1000000 \
             --execute-if-estimated-under 10 \
             --output "openml_${{ matrix.dataset_id }}.json" \
-            | tee "openml_${{ matrix.dataset_id }}.log"
+            2>&1 | tee "openml_${{ matrix.dataset_id }}.log"
+      - name: Publish benchmark failure
+        if: steps.benchmark.outcome == 'failure' && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          {
+            echo "## OpenML billion benchmark failure — ${{ matrix.dataset_id }} / ${{ matrix.label }}"
+            echo
+            echo '~~~text'
+            tail -n 120 "openml_${{ matrix.dataset_id }}.log"
+            echo '~~~'
+          } > benchmark-failure.md
+          gh pr comment "$PR" --body-file benchmark-failure.md
+      - name: Enforce benchmark result
+        if: steps.benchmark.outcome == 'failure'
+        run: exit 1
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
