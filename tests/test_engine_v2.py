@@ -137,9 +137,11 @@ def test_planner_prunes_missing_flags_that_are_constant_on_discovery_data():
 
 
 def test_planner_keeps_missing_flag_when_discovery_data_contains_missingness():
+    x0 = np.arange(400, dtype=float)
+    x0[37] = np.nan
     X = pd.DataFrame(
         {
-            "x0": [1.0, 2.0, np.nan, 4.0, 5.0] * 80,
+            "x0": x0,
             "x1": np.arange(400, dtype=float),
         }
     )
@@ -231,6 +233,9 @@ def test_transform_encodes_once_when_full_numeric_matrix_fits_budget(monkeypatch
         random_state=7,
     )
     engineer.fit(X, y)
+    # Tighten only transform memory after fit so this test isolates the
+    # chunked-encoding path rather than discovery-budget admission.
+    engineer.max_memory_mb = 0.15
 
     calls = {"count": 0}
     original = _reference._matrix_only
