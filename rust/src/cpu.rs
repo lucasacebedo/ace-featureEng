@@ -334,6 +334,91 @@ where
         .collect()
 }
 
+pub fn checksum_accessor<F>(
+    rows: usize,
+    specs: &[FeatureSpec],
+    value_at: F,
+) -> f64
+where
+    F: Fn(usize, usize) -> f64 + Sync,
+{
+    if rows == 0 || specs.is_empty() {
+        return 0.0;
+    }
+    specs
+        .par_iter()
+        .enumerate()
+        .map(|(feature_index, spec)| {
+            let feature_weight = 1.0e-18 * (feature_index as f64 + 1.0);
+            let mut checksum = 0.0_f64;
+            match spec.operator {
+                Operator::SignedLog1p if spec.inputs.len() == 1 => {
+                    let input = spec.inputs[0];
+                    for row in 0..rows {
+                        let value = signed_log1p_fast(value_at(input, row));
+                        if value.is_finite() {
+                            checksum += value * feature_weight;
+                        }
+                    }
+                }
+                Operator::MissingFlag if spec.inputs.len() == 1 => {
+                    let input = spec.inputs[0];
+                    for row in 0..rows {
+                        checksum += f64::from(!value_at(input, row).is_finite()) * feature_weight;
+                    }
+                }
+                Operator::PositiveFlag if spec.inputs.len() == 1 => {
+                    let input = spec.inputs[0];
+                    for row in 0..rows {
+                        let value = value_at(input, row);
+                        checksum += f64::from(value.is_finite() && value > 0.0) * feature_weight;
+                    }
+                }
+                Operator::Difference if spec.inputs.len() == 2 => {
+                    let left = spec.inputs[0];
+                    let right = spec.inputs[1];
+                    for row in 0..rows {
+                        let value = value_at(left, row) - value_at(right, row);
+                        if value.is_finite() {
+                            checksum += value * feature_weight;
+                        }
+                    }
+                }
+                Operator::Product if spec.inputs.len() == 2 => {
+                    let left = spec.inputs[0];
+                    let right = spec.inputs[1];
+                    for row in 0..rows {
+                        let value = value_at(left, row) * value_at(right, row);
+                        if value.is_finite() {
+                            checksum += value * feature_weight;
+                        }
+                    }
+                }
+                Operator::SafeRatio if spec.inputs.len() == 2 => {
+                    let numerator = spec.inputs[0];
+                    let denominator = spec.inputs[1];
+                    for row in 0..rows {
+                        let num = value_at(numerator, row);
+                        let den = value_at(denominator, row);
+                        if num.is_finite() && den.is_finite() && den.abs() > EPS {
+                            checksum += (num / den) * feature_weight;
+                        }
+                    }
+                }
+                _ => {
+                    for row in 0..rows {
+                        let value = compute(spec, |column| value_at(column, row));
+                        if value.is_finite() {
+                            checksum += value * feature_weight;
+                        }
+                    }
+                }
+            }
+            std::hint::black_box(checksum)
+        })
+        .sum()
+}
+
 #[allow(dead_code)]
 pub fn transform_columns(
     columns: &[Vec<f64>],
@@ -380,6 +465,27 @@ mod tests {
     fn safe_ratio_never_panics_on_zero() {
         let output = transform(&[10.0, 0.0], 1, 2, &[ratio_spec()]);
         assert!(output[0].is_nan());
+    }
+
+    #[test]
+    fn checksum_accessor_evaluates_full_graph_without_materializing_outputs() {
+        let specs = vec![
+            ratio_spec(),
+            FeatureSpec {
+                name: "log".into(),
+                family: "shape".into(),
+                operator: Operator::SignedLog1p,
+                inputs: vec![0],
+                depth: 1,
+                estimated_cardinality: 4,
+                output_kind: OutputKind::Numeric,
+                priority: 1.0,
+            },
+        ];
+        let columns = [vec![10.0, 9.0, 0.0], vec![2.0, 3.0, 1.0]];
+        let checksum = checksum_accessor(3, &specs, |column, row| columns[column][row]);
+        assert!(checksum.is_finite());
+        assert_ne!(checksum, 0.0);
     }
 
     #[test]

@@ -191,6 +191,55 @@ where
     output
 }
 
+pub fn checksum_accessor<F>(
+    rows: usize,
+    groups: &[TemporalGroupSpec],
+    selected_outputs: &[usize],
+    value_at: F,
+) -> f64
+where
+    F: Fn(usize, usize) -> f64 + Sync,
+{
+    if rows == 0 || groups.is_empty() || selected_outputs.is_empty() {
+        return 0.0;
+    }
+    let mut selected = vec![false; groups.len() * TEMPORAL_METRIC_COUNT];
+    for &index in selected_outputs {
+        if index < selected.len() {
+            selected[index] = true;
+        }
+    }
+    groups
+        .par_iter()
+        .enumerate()
+        .map(|(group_index, group)| {
+            let start = group_index * TEMPORAL_METRIC_COUNT;
+            if !selected[start..start + TEMPORAL_METRIC_COUNT]
+                .iter()
+                .any(|value| *value)
+            {
+                return 0.0;
+            }
+            let mut metrics = [0.0_f64; TEMPORAL_METRIC_COUNT];
+            let mut checksum = 0.0_f64;
+            for row in 0..rows {
+                group_metrics(
+                    &group.inputs,
+                    |input| value_at(input, row),
+                    &mut metrics,
+                );
+                for (metric_index, value) in metrics.iter().copied().enumerate() {
+                    let global = start + metric_index;
+                    if selected[global] && value.is_finite() {
+                        checksum += value * 1.0e-18 * (global as f64 + 1.0);
+                    }
+                }
+            }
+            std::hint::black_box(checksum)
+        })
+        .sum()
+}
+
 #[allow(dead_code)]
 pub fn transform_columns(
     columns: &[Vec<f64>],
@@ -249,6 +298,28 @@ mod tests {
         assert_eq!(out[4], 6.0);
         assert_eq!(out[5], 6.0);
         assert_eq!(out[6], 1.0);
+    }
+
+    #[test]
+    fn checksum_accessor_only_consumes_selected_temporal_outputs() {
+        let columns = [
+            vec![1.0, 2.0],
+            vec![2.0, 3.0],
+            vec![3.0, 4.0],
+        ];
+        let groups = [TemporalGroupSpec {
+            name: "x".into(),
+            inputs: vec![0, 1, 2],
+            periods: vec![3, 2, 1],
+        }];
+        let checksum = checksum_accessor(
+            2,
+            &groups,
+            &[0, 2],
+            |column, row| columns[column][row],
+        );
+        assert!(checksum.is_finite());
+        assert_ne!(checksum, 0.0);
     }
 
     #[test]

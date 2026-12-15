@@ -921,6 +921,44 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         for batch in batches:
             yield self.transform_arrow(batch)
 
+    def benchmark_kernel_arrow(
+        self,
+        table: Any,
+        *,
+        target_rows: int = 1_000_000_000,
+        target_columns: int = 500,
+        probe_rows: int = 1_000_000,
+        execute_if_estimated_under: float = 10.0,
+    ) -> dict[str, Any]:
+        """Benchmark fused derived-variable calculation without output materialization.
+
+        Every generated value is evaluated by the Rust feature graph and consumed
+        immediately by a checksum reducer. This measures arithmetic throughput
+        independently from the physical cost of writing a potentially terabyte-
+        scale feature matrix.
+        """
+        if _native is None or not hasattr(_native, "benchmark_arrow_kernel"):
+            raise RuntimeError(
+                "Fused Arrow kernel benchmarking requires the compiled "
+                "ace-featureEng Rust extension"
+            )
+        recipe = self._native_payload()
+        result = json.loads(
+            _native.benchmark_arrow_kernel(
+                table,
+                recipe,
+                int(target_rows),
+                int(target_columns),
+                int(probe_rows),
+                float(execute_if_estimated_under),
+            )
+        )
+        result["backend"] = "rust-arrow-fused-kernel"
+        result["target_shape"] = [int(target_rows), int(target_columns)]
+        result["materialized_target"] = False
+        result["materialized_derived_output"] = False
+        return result
+
     def benchmark_scale_arrow(
         self,
         table: Any,
