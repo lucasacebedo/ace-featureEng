@@ -4,6 +4,7 @@ mod cpu;
 mod gpu;
 mod grammar;
 mod schema;
+mod state;
 mod temporal;
 mod types;
 
@@ -57,6 +58,29 @@ fn plan_feature_specs(
     let cfg = AutoConfig::resolve(rows, names.len());
     let specs = grammar::plan(&names, &resolved_roles, &unique_counts, &cfg);
     serde_json::to_string(&specs).map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+#[pyfunction]
+fn sufficient_stats_cpu(
+    py: Python<'_>,
+    x: PyReadonlyArray2<'_, f64>,
+) -> PyResult<String> {
+    let shape = x.shape();
+    let rows = shape[0];
+    let cols = shape[1];
+    let view = x.as_array();
+    let summary = if let Some(data) = view.as_slice() {
+        // Zero-copy fast path for ordinary C-contiguous matrices.
+        state::summarize(data, rows, cols)
+    } else {
+        let owned = view.as_standard_layout().into_owned();
+        let data = owned
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
+        py.detach(|| state::summarize(data, rows, cols))
+    };
+    serde_json::to_string(&summary)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 #[pyfunction]
@@ -157,6 +181,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(infer_role, module)?)?;
     module.add_function(wrap_pyfunction!(resolve_auto_config, module)?)?;
     module.add_function(wrap_pyfunction!(plan_feature_specs, module)?)?;
+    module.add_function(wrap_pyfunction!(sufficient_stats_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_temporal_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_arrow, module)?)?;
