@@ -84,6 +84,31 @@ fn sufficient_stats_cpu(
 }
 
 #[pyfunction]
+fn feature_stats_cpu(
+    py: Python<'_>,
+    x: PyReadonlyArray2<'_, f64>,
+    specs_json: &str,
+) -> PyResult<String> {
+    let shape = x.shape();
+    let rows = shape[0];
+    let cols = shape[1];
+    let specs: Vec<types::FeatureSpec> = serde_json::from_str(specs_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let view = x.as_array();
+    let summary = if let Some(data) = view.as_slice() {
+        state::summarize_features(data, rows, cols, &specs)
+    } else {
+        let owned = view.as_standard_layout().into_owned();
+        let data = owned
+            .as_slice()
+            .ok_or_else(|| PyValueError::new_err("failed to obtain standard contiguous buffer"))?;
+        py.detach(|| state::summarize_features(data, rows, cols, &specs))
+    };
+    serde_json::to_string(&summary)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+#[pyfunction]
 fn transform_cpu<'py>(
     py: Python<'py>,
     x: PyReadonlyArray2<'py, f64>,
@@ -199,6 +224,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(resolve_auto_config, module)?)?;
     module.add_function(wrap_pyfunction!(plan_feature_specs, module)?)?;
     module.add_function(wrap_pyfunction!(sufficient_stats_cpu, module)?)?;
+    module.add_function(wrap_pyfunction!(feature_stats_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_temporal_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_arrow, module)?)?;

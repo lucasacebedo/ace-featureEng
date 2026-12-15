@@ -7,6 +7,9 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::cpu;
+use crate::types::FeatureSpec;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NumericSketch {
     pub observed: u64,
@@ -108,6 +111,52 @@ pub fn summarize(data: &[f64], rows: usize, cols: usize) -> MatrixSketch {
 }
 
 
+pub fn summarize_features(
+    data: &[f64],
+    rows: usize,
+    cols: usize,
+    specs: &[FeatureSpec],
+) -> MatrixSketch {
+    if rows == 0 || specs.is_empty() {
+        return MatrixSketch {
+            rows,
+            columns: specs.len(),
+            stats: vec![NumericSketch::default(); specs.len()],
+        };
+    }
+    assert_eq!(data.len(), rows * cols);
+
+    let stats = data
+        .par_chunks(cols)
+        .fold(
+            || vec![NumericSketch::default(); specs.len()],
+            |mut local, row| {
+                for (index, spec) in specs.iter().enumerate() {
+                    let value = cpu::compute(spec, |column| {
+                        row.get(column).copied().unwrap_or(f64::NAN)
+                    });
+                    local[index].update(value);
+                }
+                local
+            },
+        )
+        .reduce(
+            || vec![NumericSketch::default(); specs.len()],
+            |mut left, right| {
+                for (target, source) in left.iter_mut().zip(&right) {
+                    target.merge(source);
+                }
+                left
+            },
+        );
+
+    MatrixSketch {
+        rows,
+        columns: specs.len(),
+        stats,
+    }
+}
+
 pub fn merge(left: &MatrixSketch, right: &MatrixSketch) -> Result<MatrixSketch, String> {
     if left.columns != right.columns || left.stats.len() != right.stats.len() {
         return Err("cannot merge sufficient states with different widths".to_string());
@@ -126,6 +175,29 @@ pub fn merge(left: &MatrixSketch, right: &MatrixSketch) -> Result<MatrixSketch, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feature_state_matches_materialized_ratio_stats() {
+        use crate::types::{FeatureSpec, Operator, OutputKind};
+
+        let data = [10.0, 2.0, 9.0, 3.0, 8.0, 4.0];
+        let specs = [FeatureSpec {
+            name: "ratio".into(),
+            family: "ratio".into(),
+            operator: Operator::SafeRatio,
+            inputs: vec![0, 1],
+            depth: 2,
+            estimated_cardinality: 3,
+            output_kind: OutputKind::Numeric,
+            priority: 1.0,
+        }];
+        let summary = summarize_features(&data, 3, 2, &specs);
+        let materialized = [5.0, 3.0, 2.0];
+        let reference = summarize(&materialized, 3, 1);
+        assert_eq!(summary.stats[0].observed, reference.stats[0].observed);
+        assert!((summary.stats[0].sum - reference.stats[0].sum).abs() < 1e-12);
+        assert!((summary.stats[0].sum_sq - reference.stats[0].sum_sq).abs() < 1e-12);
+    }
 
     #[test]
     fn merge_rejects_mismatched_widths() {
