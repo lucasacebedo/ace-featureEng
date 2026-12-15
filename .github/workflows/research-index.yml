@@ -1,0 +1,85 @@
+name: research-index-billion
+
+on:
+  pull_request:
+    branches: [feat/billion-streaming-autosearch]
+    paths:
+      - "rust/src/reservoir.rs"
+      - "rust/src/lib.rs"
+      - "benchmarks/research_index_benchmark.py"
+      - ".github/workflows/research-index.yml"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python -m pip install --upgrade pip "maturin>=1.16,<2"
+      - run: python -m pip install -e ".[dev]"
+      - name: Run billion-row research-index benchmark
+        shell: bash
+        run: |
+          set -o pipefail
+          python benchmarks/research_index_benchmark.py             --target-rows 1000000000             --source-cols 500             --sample-rows 16384             --features 32             --repeats 25             --output benchmarks/results/research_index_latest.json | tee research-index.log
+      - name: Validate bounded-state contract
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("benchmarks/results/research_index_latest.json").read_text())
+          assert r["contract"]["target_materialized"] is False
+          assert r["index_first_random_access"]["raw_rows_scanned_to_choose_indices"] == 0
+          assert r["index_first_random_access"]["indices_generated"] == 16384
+          assert r["index_first_random_access"]["persistent_f32_state_bytes"] < 40 * 1024**2
+          assert r["research_compute"]["index_plus_feature_state_seconds_excluding_fetch"] < 10.0
+          print("Research-index billion-row contract: PASS")
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: research-index-billion
+          path: |
+            benchmarks/results/research_index_latest.json
+            research-index.log
+          if-no-files-found: warn
+      - name: Comment result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          python - <<'PY' > /tmp/research-index.md
+          import json
+          from pathlib import Path
+          p=Path("benchmarks/results/research_index_latest.json")
+          print("## ACE Research Index — logical 1B x 500")
+          print()
+          if not p.exists():
+              print("Benchmark did not produce JSON.")
+          else:
+              r=json.loads(p.read_text())
+              idx=r["index_first_random_access"]
+              comp=r["research_compute"]
+              stream=r["streaming_only_fallback"]
+              print(f"- Exact 16,384-row uniform index over 1B rows: **{idx['median_seconds']*1000:.3f} ms**")
+              print(f"- Raw rows scanned to choose indices: **{idx['raw_rows_scanned_to_choose_indices']}**")
+              print(f"- Persistent 16,384 x 500 f32 research state: **{idx['persistent_f32_state_bytes']/1024**2:.2f} MiB**")
+              print(f"- Source bytes requested for the research sample: **{idx['requested_float64_source_bytes']/1024**2:.2f} MiB**")
+              print(f"- Feature-state on the sample: **{comp['feature_state_seconds']:.4f} s**")
+              print(f"- Index + feature-state excluding source fetch: **{comp['index_plus_feature_state_seconds_excluding_fetch']:.4f} s**")
+              print(f"- Streaming-reservoir fallback build on {stream['calibration_rows']:,} x 500: **{stream['reservoir_build_seconds']:.4f} s**")
+              print(f"- Reservoir merge: **{stream['partition_merge_seconds']*1000:.3f} ms**")
+              print()
+              print("Index-first numbers exclude source random-fetch latency by design; production adapters must measure it.")
+          PY
+          gh pr comment "$PR" --body-file /tmp/research-index.md
