@@ -5,6 +5,7 @@ mod gpu;
 mod grammar;
 mod schema;
 mod temporal;
+pub mod stateflow;
 mod types;
 
 use numpy::{IntoPyArray, PyArray2, PyReadonlyArray2, PyUntypedArrayMethods};
