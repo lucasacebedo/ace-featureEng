@@ -77,9 +77,21 @@ jobs:
               print(f"- Numeric zero-copy ratio: **{s['zero_copy_ratio']:.1%}**")
               print(f"- Probe throughput: **{s['rows_per_second']:,.0f} rows/s**")
               print(f"- Effective 500-col throughput: **{s['effective_target_cells_per_second']:,.0f} cells/s**")
-              print(f"- Estimated 1B runtime: **{s['estimated_target_seconds']:.2f}s**")
+              print(f"- Estimated 1B runtime (Sparse FeatureGraph): **{s['estimated_target_seconds']:.2f}s**")
+              print(f"- Full 500-column scan estimate: **{s['full_scan_estimated_target_seconds']:.2f}s**")
+              print(f"- Full scan throughput: **{s['full_scan_cells_per_second']:,.0f} cells/s**")
               measured=s.get("measured_target_seconds")
               print(f"- Measured 1B runtime: **{measured:.2f}s**" if measured is not None else "- Measured 1B runtime: not executed; estimate exceeded execution gate")
               print(f"- Avoided logical input bytes by projection: **{s['avoided_input_bytes'] / 1e12:.3f} TB**")
+              print()
+              print("Top autosearch candidates:")
+              for row in sorted(r["experiments"], key=lambda x: (-x["objective"], x["estimated_target_seconds"]))[:5]:
+                  print(
+                      f"- {row['effort']}/{row['max_features']}: "
+                      f"AUC={row['auc']:.6f}, "
+                      f"estimate={row['estimated_target_seconds']:.2f}s, "
+                      f"features={row['generated_features']}, "
+                      f"inputs={row['required_input_columns']}"
+                  )
           PY
           gh pr comment "$PR" --body-file billion-comment.md

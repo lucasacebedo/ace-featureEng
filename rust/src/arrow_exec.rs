@@ -15,6 +15,7 @@ use parquet::arrow::{ArrowWriter, ProjectionMask};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3_arrow::PyTable;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::cpu;
@@ -192,6 +193,9 @@ pub struct ArrowScaleBenchmark {
     pub rows_per_second: f64,
     pub effective_target_cells_per_second: f64,
     pub estimated_target_seconds: f64,
+    pub full_scan_rows_per_second: f64,
+    pub full_scan_cells_per_second: f64,
+    pub full_scan_estimated_target_seconds: f64,
     pub theoretical_raw_input_bytes: u64,
     pub projected_required_input_bytes: u64,
     pub avoided_input_bytes: u64,
@@ -610,6 +614,56 @@ fn replay_batches(
     Ok((started.elapsed().as_secs_f64().max(1.0e-9), processed, checksum))
 }
 
+fn scan_all_columns(
+    batches: &[RecordBatch],
+    target_rows: u64,
+) -> Result<(f64, u64, f64), String> {
+    if batches.is_empty() || target_rows == 0 {
+        return Ok((0.0, 0, 0.0));
+    }
+    let started = Instant::now();
+    let mut processed = 0_u64;
+    let mut checksum = 0.0_f64;
+    while processed < target_rows {
+        for batch in batches {
+            if processed >= target_rows {
+                break;
+            }
+            let remaining = (target_rows - processed) as usize;
+            let take = batch.num_rows().min(remaining);
+            if take == 0 {
+                continue;
+            }
+            let slice = batch.slice(0, take);
+            let views = slice
+                .columns()
+                .iter()
+                .map(column_view)
+                .collect::<Result<Vec<_>, _>>()?;
+            let batch_sum: f64 = views
+                .par_iter()
+                .map(|view| {
+                    let mut sum = 0.0_f64;
+                    for row in 0..take {
+                        let value = view.value(row);
+                        if value.is_finite() {
+                            sum += value * 1.0e-18;
+                        }
+                    }
+                    sum
+                })
+                .sum();
+            checksum += batch_sum;
+            processed += take as u64;
+        }
+    }
+    Ok((
+        started.elapsed().as_secs_f64().max(1.0e-9),
+        processed,
+        checksum,
+    ))
+}
+
 pub fn benchmark_arrow_scale(
     table: PyTable,
     recipe_json: &str,
@@ -710,6 +764,22 @@ pub fn benchmark_arrow_scale(
         return Err(PyRuntimeError::new_err("Arrow scale benchmark produced zero throughput"));
     }
     let estimated_target_seconds = target_rows as f64 / best_rows_per_second;
+
+    // Honest worst-case lower bound: touch every physical source column without
+    // generating outputs. This distinguishes raw full-scan bandwidth from the
+    // sparse FeatureGraph path that projects unused columns away.
+    let full_scan_probe = probe_target.min(1_000_000);
+    let (full_scan_seconds, full_scan_rows, full_scan_checksum) =
+        scan_all_columns(&ordered_batches, full_scan_probe)
+            .map_err(PyRuntimeError::new_err)?;
+    checksum += full_scan_checksum;
+    let full_scan_rows_per_second =
+        full_scan_rows as f64 / full_scan_seconds.max(1.0e-9);
+    let full_scan_cells_per_second =
+        full_scan_rows_per_second * physical_columns as f64;
+    let full_scan_estimated_target_seconds =
+        target_rows as f64 / full_scan_rows_per_second.max(1.0e-9);
+
     let mut measured_target_seconds = None;
     let mut measured_target_rows_per_second = None;
     if execute_if_estimated_under > 0.0
@@ -760,6 +830,9 @@ pub fn benchmark_arrow_scale(
         rows_per_second: best_rows_per_second,
         effective_target_cells_per_second: best_rows_per_second * target_columns as f64,
         estimated_target_seconds,
+        full_scan_rows_per_second,
+        full_scan_cells_per_second,
+        full_scan_estimated_target_seconds,
         theoretical_raw_input_bytes,
         projected_required_input_bytes,
         avoided_input_bytes,

@@ -148,6 +148,8 @@ def search(
             **cfg,
             "auc": auc,
             "generated_features": len(fe.generated_feature_names_),
+            "generated_feature_names": list(fe.generated_feature_names_),
+            "feature_plan": fe.feature_plan().to_dict(orient="records"),
             "estimated_target_seconds": estimated,
             "rows_per_second": float(scale["rows_per_second"]),
             "effective_target_cells_per_second": float(
@@ -211,7 +213,11 @@ def main() -> int:
 
     # Arrow construction is source normalization and intentionally outside the
     # measured engine path. The Rust benchmark borrows these buffers thereafter.
-    table = real_arrow_table(X)
+    # Use the full 70k-row real source for scale calibration so record batches
+    # are representative of a large scan. The binary subset is used only for
+    # predictive-quality fitting; the fitted recipe applies to the same 500
+    # source columns in the full OpenML dataset.
+    table = real_arrow_table(X_all)
     best, experiments = search(X, y, table, args)
 
     theoretical_bytes = args.target_rows * args.columns * 8
