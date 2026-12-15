@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
-    Int8Array, RecordBatch, RecordBatchReader, StringArray, UInt16Array, UInt32Array, UInt64Array,
-    UInt8Array,
+    Int8Array, LargeStringArray, RecordBatch, RecordBatchReader, StringArray, UInt16Array,
+    UInt32Array, UInt64Array, UInt8Array,
 };
 use arrow_cast::cast;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -38,6 +38,8 @@ enum ColumnView<'a> {
     U16(&'a UInt16Array),
     U8(&'a UInt8Array),
     Bool(&'a BooleanArray),
+    Utf8(&'a StringArray),
+    LargeUtf8(&'a LargeStringArray),
     Owned(Vec<f64>),
 }
 
@@ -84,6 +86,12 @@ impl ColumnView<'_> {
                     0.0
                 }
             }
+            Self::Utf8(values) => {
+                if values.is_null(row) { f64::NAN } else { stable_code(values.value(row)) }
+            }
+            Self::LargeUtf8(values) => {
+                if values.is_null(row) { f64::NAN } else { stable_code(values.value(row)) }
+            }
             Self::Owned(values) => values.get(row).copied().unwrap_or(f64::NAN),
         }
     }
@@ -113,6 +121,12 @@ fn column_view(array: &ArrayRef) -> Result<ColumnView<'_>, String> {
     primitive!(UInt8Array, U8);
     if let Some(values) = array.as_any().downcast_ref::<BooleanArray>() {
         return Ok(ColumnView::Bool(values));
+    }
+    if let Some(values) = array.as_any().downcast_ref::<StringArray>() {
+        return Ok(ColumnView::Utf8(values));
+    }
+    if let Some(values) = array.as_any().downcast_ref::<LargeStringArray>() {
+        return Ok(ColumnView::LargeUtf8(values));
     }
     Ok(ColumnView::Owned(array_to_f64(array)?))
 }
