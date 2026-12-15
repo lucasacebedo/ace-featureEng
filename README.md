@@ -35,17 +35,17 @@ The fastest computation is the one the engine proves it does not need to run.
 
 ## Temporal mining is first-class
 
-Columns such as `balance_m12 ... balance_m1` are detected as one chronological series and evaluated in a fused pass. Alpha.1 currently materializes a compact high-value temporal core:
+Columns such as `balance_m12 ... balance_m1` are detected as one chronological series and evaluated in a fused pass. The current kernel materializes ten metrics:
 
 - mean;
 - volatility;
 - linear slope;
-- acceleration (mean second difference);
-- momentum;
-- RSI;
-- current position in historical range;
-- normalized maximum drawdown;
-- recent / long-term mean;
+- minimum;
+- maximum;
+- nonzero count;
+- current position in the historical range;
+- momentum (newest finite value minus oldest finite value);
+- current value / series mean;
 - recent / previous-window mean.
 
 Aggregate windows such as `payment_L3M`, `payment_L4-6M`, and `payment_L12M` also generate recent-vs-long and recent-vs-previous ratios/deltas.
@@ -144,7 +144,7 @@ Native build:
 maturin develop --release
 ```
 
-See `docs/PERFORMANCE_ARCHITECTURE.md`, `docs/TEMPORAL_ENGINE.md`, `docs/PLANNER.md`, and `docs/IMPLEMENTATION_STATUS.md` for the alpha contract.
+See `docs/PERFORMANCE_ARCHITECTURE.md`, `docs/TEMPORAL_ENGINE.md`, `docs/PLANNER.md`, and `docs/IMPLEMENTATION_STATUS.md` for the `0.3.0a1` contract.
 
 ## License
 

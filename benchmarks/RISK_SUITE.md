@@ -14,7 +14,7 @@ Dataset download time and the separate post-hoc quality-scoring pass are exclude
 
 ## Dataset registry
 
-The run includes 12 public OpenML datasets so at least 10 can complete even if a remote dataset is temporarily unavailable:
+The run includes 17 public OpenML datasets so at least 10 can complete even if a remote dataset is temporarily unavailable:
 
 - German Credit — OpenML 31
 - Credit Approval — OpenML 29

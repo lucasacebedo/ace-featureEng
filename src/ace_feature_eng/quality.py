@@ -211,16 +211,6 @@ def rank_binary_features(
     return scores
 
 
-def choose_quality_survivors(
-    quality: list[FeatureQuality],
-    *,
-    max_keep: int,
-    min_stable_gini: float = 0.002,
-) -> set[int]:
-    survivors = [q.index for q in quality if q.stable_gini >= min_stable_gini]
-    return set(survivors[:max_keep])
-
-
 def select_complementary_features(
     matrix: np.ndarray,
     quality: list[FeatureQuality],

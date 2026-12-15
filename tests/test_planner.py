@@ -36,7 +36,7 @@ def test_unknown_agent_family_is_rejected():
 
 def test_directive_reorders_without_inventing_new_features():
     specs = [
-        {"name": "a", "family": "ratios", "priority": 5.0, "depth": 2},
+        {"name": "a", "family": "business_ratio", "priority": 5.0, "depth": 2},
         {"name": "b", "family": "temporal_window", "priority": 4.0, "depth": 2},
     ]
     out = apply_directive(specs, PlannerDirective(prioritize_families=("temporal_window",)))

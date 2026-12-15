@@ -26,7 +26,7 @@ Rust runtime:
 Optional GPU build feature:
 
 - `gpu` enables wgpu `31.0.1` + pollster `1.0.1`;
-- the standard wheel does not compile this stack because alpha.1 has no benchmark-approved GPU feature kernel;
+- the standard wheel does not compile this stack because the current alpha has no benchmark-approved GPU feature kernel;
 - `backend="gpu"` therefore remains a safe preference and falls back to Rust CPU when GPU support is absent.
 
 Research/experimental candidates such as DataFusion, Vortex and Lance are not runtime dependencies until repository benchmarks demonstrate an end-to-end benefit for ace-featureEng workloads.

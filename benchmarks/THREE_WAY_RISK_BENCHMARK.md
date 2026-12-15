@@ -12,7 +12,7 @@ This benchmark compares three end-to-end binary-risk modelling pipelines on the 
 
 2. **Featuretools -> L1 -> XGBoost**
    - Default \`featuretools.dfs\` feature synthesis.
-   - \`n_jobs=-1\` is the only execution change so all CPU cores can be used.
+   - \`n_jobs=1\` is the only execution change. Featuretools DFS on one dataframe does not gain a distributed scheduler.
    - Original and generated features enter the same shared L1 logistic selector.
 
 3. **ace-featureEng -> ace-varclus -> XGBoost**
@@ -68,7 +68,7 @@ Python while running only Featuretools feature synthesis in an isolated
 
 The runner uses `uv` to install/manage Python 3.12 automatically; Homebrew is
 not required for this Python environment. Train/test frames are exchanged with
-the worker through temporary Parquet files. Feature definitions are fitted on
+the worker through temporary CSV files. Feature definitions are fitted on
 train only and then applied to test.
 
 

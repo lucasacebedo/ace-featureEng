@@ -82,8 +82,8 @@ def _retry_openml_cache(spec: RiskDataset):
         if cache_file.exists():
             try:
                 cache_file.unlink()
-            except OSError:
-                raise first from exc
+            except OSError as unlink_error:
+                raise first from unlink_error
             return load_dataset(spec)
         raise
 
@@ -282,7 +282,7 @@ def _featuretools_generate(X_train, X_test):
             ),
             "generator_note": (
                 "Featuretools 1.31.0 runs in an isolated supported "
-                "Python 3.12 / pandas 2.2 worker; DFS defaults; n_jobs=-1; "
+                "Python 3.12 / pandas 2.2 worker; DFS defaults; n_jobs=1; "
                 "temporary CSV is used only for cross-Python IPC."
             ),
         }

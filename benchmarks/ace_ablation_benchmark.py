@@ -12,12 +12,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
-from varclus_ace import VarClusACE
-
-from ace_feature_eng import AceFeatureEngineer
 from risk_datasets import DATASETS_BY_KEY, RISK_DATASETS
 from risk_suite import encode_binary_target
+from sklearn.model_selection import train_test_split
 from three_way_risk_benchmark import (
     DEFAULT_L1_FIT_LIMIT,
     _fit_shared_encoder,
@@ -26,6 +23,9 @@ from three_way_risk_benchmark import (
     _retry_openml_cache,
     system_info,
 )
+from varclus_ace import VarClusACE
+
+from ace_feature_eng import AceFeatureEngineer
 
 EXPERIMENTS = (
     "raw_xgb",

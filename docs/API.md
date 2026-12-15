@@ -1,4 +1,4 @@
-# API — 0.2.0a1
+# API — 0.3.0a1
 
 ## AceFeatureEngineer
 
@@ -103,7 +103,7 @@ fe.estimate_transform(rows=1_000_000)
 ```python
 def planner(metadata):
     return {
-        "prioritize_families": ["temporal_series", "ratios"],
+        "prioritize_families": ["temporal_series", "business_ratio"],
         "prioritize_series": ["balance", "payment"],
         "max_depth": 3,
     }

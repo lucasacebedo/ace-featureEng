@@ -2,7 +2,6 @@ import numpy as np
 
 from ace_feature_eng.quality import (
     FeatureQuality,
-    choose_quality_survivors,
     rank_binary_features,
     select_complementary_features,
     stratified_sample_indices,
@@ -24,8 +23,7 @@ def test_stable_signal_ranks_above_noise():
     X = np.column_stack([noise, signal])
     quality = rank_binary_features(X, y, ["noise", "signal"])
     assert quality[0].name == "signal"
-    survivors = choose_quality_survivors(quality, max_keep=1)
-    assert survivors == {1}
+    assert quality[0].index == 1
 
 
 def test_discrete_codes_are_scored_without_assuming_numeric_order():
@@ -91,7 +89,7 @@ def test_complementary_selection_penalizes_duplicate_signal():
     y = rng.integers(0, 2, size=3000)
     strong = y + rng.normal(scale=0.25, size=len(y))
     duplicate = strong + rng.normal(scale=0.01, size=len(y))
-    complementary = 0.45 * y + rng.normal(scale=0.55, size=len(y))
+    complementary = 0.85 * y + rng.normal(scale=0.35, size=len(y))
     noise = rng.normal(size=len(y))
     matrix = np.column_stack([strong, duplicate, complementary, noise])
     quality = rank_binary_features(

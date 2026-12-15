@@ -23,17 +23,10 @@ fn clean(name: &str) -> String {
 fn pair_priority(left: SemanticRole, right: SemanticRole) -> f64 {
     use SemanticRole::*;
     match (left, right) {
-        (Balance, Limit) | (Limit, Balance) => 10.0,
-        (Payment, Balance) | (Balance, Payment) => 9.5,
-        (Payment, PaymentDue) | (PaymentDue, Payment) => 9.5,
-        (Arrears, Balance) | (Balance, Arrears) => 9.0,
-        (Amount, Balance) | (Balance, Amount) => 8.0,
         (Recency, Status) | (Status, Recency) => 8.5,
-        (Count, Recency) | (Recency, Count) => 8.0,
         (Segment, Status) | (Status, Segment) => 8.5,
         (Segment, Recency) | (Recency, Segment) => 8.0,
         (Segment, Flag) | (Flag, Segment) => 7.5,
-        (Flag, Amount) | (Amount, Flag) => 7.5,
         _ => 1.0,
     }
 }
@@ -115,9 +108,7 @@ pub fn plan(
                 priority: 8.0,
             });
         }
-        if role.is_amount_like()
-            || matches!(role, SemanticRole::Count | SemanticRole::Status)
-        {
+        if role.is_amount_like() || matches!(role, SemanticRole::Count | SemanticRole::Status) {
             candidates.push(FeatureSpec {
                 name: format!("{}_positive", clean(&names[index])),
                 family: "flags".to_string(),
@@ -126,11 +117,7 @@ pub fn plan(
                 depth: 1,
                 estimated_cardinality: 2,
                 output_kind: OutputKind::Flag,
-                priority: if role == SemanticRole::Numeric {
-                    2.8
-                } else {
-                    3.0
-                },
+                priority: 3.0,
             });
         }
     }
@@ -143,10 +130,9 @@ pub fn plan(
 
             let cross_roles = [left, right];
             if base_priority >= 7.5
-                && cross_roles.iter().all(|role| {
-                    role.is_categorical_like()
-                        || matches!(role, SemanticRole::Recency | SemanticRole::Tenure)
-                })
+                && cross_roles
+                    .iter()
+                    .all(|role| role.is_categorical_like() || matches!(role, SemanticRole::Recency))
             {
                 let decision = estimate_cross(
                     &cross_roles,

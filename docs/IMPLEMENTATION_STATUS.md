@@ -2,8 +2,8 @@
 
 ## 0.3 generic mining and wide-table hot path
 
-- Opaque numeric schemas such as `Attr1...AttrN` now receive a bounded generic grammar instead of producing no derived features.
-- Generic hypotheses include signed-log shape, missing/positive flags, and a distributed budget of pairwise delta/ratio/product candidates.
+- Opaque numeric schemas such as `Attr1...AttrN` receive a bounded generic grammar instead of producing no derived features.
+- Generic hypotheses are signed-log shape and a missingness flag. Positive flags, products and controlled crosses stay on recognized semantic roles.
 - Candidate explosion remains bounded; discovery-sample OOF quality ranking decides which hypotheses reach full-data execution.
 - Transform/calibration paths no longer recompute cardinalities they do not consume.
 - Mixed wide tables batch-convert numeric columns rather than dispatching each numeric column independently.
@@ -17,9 +17,10 @@
 - monthly temporal-series detection;
 - aggregate-window detection;
 - fused 10-metric temporal kernel in Python reference and Rust;
-- RSI, trend, acceleration, momentum, volatility, range position and drawdown;
+- mean, volatility, slope, minimum, maximum, nonzero count, range position, momentum, current-to-mean ratio and recent-versus-previous ratio;
 - bounded stratified discovery sample for binary supervised ranking;
-- fold-stability penalty for univariate Gini ranking;\n- leakage-resistant OOF smoothed target-rate scoring for discrete/categorical candidates;
+- fold-stability penalty for univariate Gini ranking;
+- leakage-resistant OOF smoothed target-rate scoring for discrete/categorical candidates;
 - deterministic categorical coding consistent across fit/transform;
 - `preview()` with measured micro-calibration;
 - automatic `fast` / `balanced` / `full` effort selection;
@@ -41,6 +42,7 @@
 - incremental multivariate contribution scoring;
 - predictive-redundancy scoring;
 - group/time-aware inner discovery folds;
+- RSI, acceleration and normalized maximum drawdown;
 - threshold/run/autocorrelation/entropy/change-point/spectral families;
 - DataFusion/Vortex/Lance production backends;
 - autonomous external LLM dependency;
