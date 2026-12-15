@@ -45,7 +45,7 @@ feature materialisation.
 
 ## Default canonical relationships
 
-The initial registry covers:
+The registry covers:
 
 - current balance / credit limit;
 - payment / statement balance;
@@ -54,22 +54,28 @@ The initial registry covers:
 - arrears / current balance;
 - current balance / original amount;
 - outstanding principal / original amount;
-- current balance / asset/collateral value;
+- current balance / current or generic asset value;
+- original amount / original or generic asset value;
+- maximum balance / credit limit;
+- minimum balance / credit limit;
 - debits / credits;
 - cash advance / credit limit;
-- cash advance / debits.
+- cash advance / debits;
+- broken promises / promises made.
+
+A delinquency status paired with account tenure can also emit a first-payment-default flag. Recognized monthly series can emit bounded L3M, L6M and L12M aggregates and sum-ratios.
 
 The registry is deliberately small. New relationships should be added only when
 there is a reusable business rationale and an accompanying test.
 
 ## Diagnostics
 
-A fitted `AceFeatureEngineer` stores a business semantic summary containing:
+A fitted `AceFeatureEngineer` stores `business_semantics_` with:
 
-- recognized semantic coverage;
-- counts by business concept;
-- the columns mapped to each concept;
-- the number of business relationship features planned.
+- column count, recognized-column count and coverage;
+- `concept_counts`;
+- `columns_by_concept`, mapping each recognized column to its concept;
+- the number of planned business features, window features, covered temporal series and relation labels.
 
 This makes generated features auditable and gives an explicit signal when a
 dataset has anonymous columns and business semantics cannot be inferred safely.

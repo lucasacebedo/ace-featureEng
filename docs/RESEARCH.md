@@ -9,7 +9,7 @@ The design follows four principles from the feature-engineering literature:
 
 Additional design influences:
 
-- automated feature synthesis motivates composable primitives, but this project replaces generic depth-first expansion with a risk-specific grammar and budgeted beam search;
+- automated feature synthesis motivates composable primitives, but this project replaces generic depth-first expansion with a bounded semantic grammar;
 - feature hashing motivates bounded representations for very large categorical spaces;
 - ordered / out-of-fold target statistics motivate leakage-safe supervised scoring and future rare-level consolidation;
 - recent credit-scoring work supports behavioural dimensions such as delinquency severity, utilisation, repayment behaviour and temporal change.

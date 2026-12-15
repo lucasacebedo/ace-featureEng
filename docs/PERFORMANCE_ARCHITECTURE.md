@@ -1,6 +1,6 @@
 # Performance architecture
 
-Version: `0.2.0a1`.
+Version: `0.3.0a1`.
 
 ## Principle
 
@@ -54,7 +54,7 @@ The library stays smaller until the extra layer proves value.
 
 ## Fused temporal execution
 
-For one temporal series, mean, variance, slope, acceleration, momentum, RSI, range position, drawdown and recent-window statistics are derived in one pass. This is intentionally different from invoking one independent dataframe expression per metric.
+For one temporal series, mean, volatility, slope, minimum, maximum, nonzero count, range position, momentum, current-to-mean ratio and recent-versus-previous ratio are derived in one pass. This is intentionally different from invoking one independent dataframe expression per metric.
 
 ## Cost estimation
 
@@ -74,7 +74,7 @@ Memory planning includes the larger of:
 
 ## GPU policy
 
-GPU support is an optional Cargo feature, not part of the standard wheel. Alpha.1 has no benchmark-approved GPU feature kernel, so the default build avoids the heavy GPU stack. A GPU-enabled build can probe hardware through `wgpu`, but `backend="gpu"` still falls back to Rust CPU until an equivalent GPU kernel beats CPU after transfer overhead and passes parity tests.
+GPU support is an optional Cargo feature, not part of the standard wheel. The current alpha has no benchmark-approved GPU feature kernel, so the default build avoids the heavy GPU stack. A GPU-enabled build can probe hardware through `wgpu`, but `backend="gpu"` still falls back to Rust CPU until an equivalent GPU kernel beats CPU after transfer overhead and passes parity tests.
 
 ## Publication gate
 

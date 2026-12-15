@@ -15,11 +15,6 @@ use pyo3_arrow::PyTable;
 use types::{AutoConfig, SemanticRole};
 
 #[pyfunction]
-fn native_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
-}
-
-#[pyfunction]
 fn gpu_info() -> (bool, String, String, String) {
     match gpu::discover_gpu() {
         Ok(info) => (true, info.name, info.backend, info.device_type),
@@ -32,12 +27,6 @@ fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> String {
     schema::infer_role(name, unique_count, is_numeric)
         .as_str()
         .to_string()
-}
-
-#[pyfunction]
-fn resolve_auto_config(rows: usize, cols: usize) -> PyResult<String> {
-    serde_json::to_string(&AutoConfig::resolve(rows, cols))
-        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 #[pyfunction]
@@ -152,10 +141,8 @@ fn transform_parquet_to_file(
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(native_version, module)?)?;
     module.add_function(wrap_pyfunction!(gpu_info, module)?)?;
     module.add_function(wrap_pyfunction!(infer_role, module)?)?;
-    module.add_function(wrap_pyfunction!(resolve_auto_config, module)?)?;
     module.add_function(wrap_pyfunction!(plan_feature_specs, module)?)?;
     module.add_function(wrap_pyfunction!(transform_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_temporal_cpu, module)?)?;

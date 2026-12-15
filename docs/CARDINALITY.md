@@ -1,6 +1,6 @@
 # Cardinality and search breadth
 
-Version `0.2.0a1` changes the alpha.1 philosophy.
+Version `0.3.0a1` keeps quality ahead of search breadth.
 
 Cardinality is no longer the primary optimization objective. **Feature quality comes first.** The library distinguishes:
 

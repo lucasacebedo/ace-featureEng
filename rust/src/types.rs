@@ -139,25 +139,20 @@ pub struct FeatureSpec {
     pub priority: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct AutoConfig {
     pub rows: usize,
-    pub cols: usize,
-    pub max_depth: usize,
     pub max_features: usize,
-    pub beam_width: usize,
     pub max_cardinality: usize,
     pub min_cell_rows: usize,
     pub recency_bins: usize,
     pub status_bins: usize,
-    pub gpu_min_cells: usize,
 }
 
 impl AutoConfig {
     pub fn resolve(rows: usize, cols: usize) -> Self {
         let scale = (cols.max(1) as f64).sqrt().ceil() as usize;
         let max_features = (96 + 16 * scale).clamp(128, 768);
-        let beam_width = (24 + 4 * scale).clamp(32, 128);
         let min_cell_rows = ((rows as f64 * 0.0002).ceil() as usize).clamp(10, 250);
         let support_cap = if rows == 0 {
             64
@@ -167,15 +162,11 @@ impl AutoConfig {
         let max_cardinality = support_cap.clamp(128, 4_096);
         Self {
             rows,
-            cols,
-            max_depth: 4,
             max_features,
-            beam_width,
             max_cardinality,
             min_cell_rows,
             recency_bins: 8,
             status_bins: 6,
-            gpu_min_cells: 20_000_000,
         }
     }
 }

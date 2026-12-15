@@ -24,40 +24,21 @@ payment_L12M
 
 ## Fused metrics
 
-A raw temporal group currently produces ten compact metrics in one traversal:
+A raw temporal group currently produces ten compact metrics in one traversal.
+Inputs are ordered oldest to newest, so `M1` is the last position.
 
-1. `mean` — long-run level;
-2. `volatility` — population standard deviation;
-3. `slope` — least-squares temporal trend;
-4. `acceleration` — mean second difference;
-5. `momentum` — last finite value minus first finite value;
-6. `rsi` — relative-strength index of consecutive changes;
-7. `current_position` — current value within historical min/max range;
-8. `max_drawdown` — maximum peak-to-trough drop normalized by observed range;
-9. `recent_long_ratio` — latest up-to-3-period mean / full-history mean;
-10. `recent_previous_ratio` — latest up-to-3-period mean / immediately preceding window.
+1. `mean` — mean of finite observations;
+2. `volatility` — population standard deviation of finite observations;
+3. `slope` — least-squares slope against observation position;
+4. `minimum` — minimum finite observation;
+5. `maximum` — maximum finite observation;
+6. `nonzero_count` — finite observations whose absolute value exceeds `1e-12`;
+7. `current_position` — newest finite value inside the observed min/max range, or `0.5` when that range is flat;
+8. `momentum` — newest finite value minus oldest finite value;
+9. `current_to_mean_ratio` — newest finite value divided by the series mean;
+10. `recent_previous_ratio` — mean of the newest up-to-3 periods divided by the mean of the immediately preceding window. It is defined only when the series has at least six points.
 
-### RSI
-
-For consecutive finite observations:
-
-```math
-Gain_t = max(x_t - x_{t-1}, 0)
-```
-
-```math
-Loss_t = max(x_{t-1} - x_t, 0)
-```
-
-```math
-RS = mean(Gain) / mean(Loss)
-```
-
-```math
-RSI = 100 - 100/(1 + RS)
-```
-
-A flat series receives 50; an all-up series 100; an all-down series 0. Missing gaps do not create artificial changes across the gap.
+RSI, acceleration and normalized maximum drawdown are not computed.
 
 ## Aggregate-window algebra
 
@@ -77,7 +58,7 @@ payment_L3M / payment_L4-6M
 
 ## Why the first alpha is intentionally small
 
-The research backlog includes threshold persistence, run lengths, autocorrelation, entropy, change points, peak/trough structure, spectral features and cross-series lead/lag. They are **not** enabled merely because they exist in the literature. Each family must pass:
+The research backlog includes RSI, acceleration, normalized drawdown, threshold persistence, run lengths, autocorrelation, entropy, change points, peak/trough structure, spectral features and cross-series lead/lag. They are **not** enabled merely because they exist in the literature. Each family must pass:
 
 1. incremental predictive-quality experiments;
 2. stability tests;

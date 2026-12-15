@@ -23,7 +23,6 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
             "contract id",
             "identifier",
             " uuid",
-            "_id",
         ],
     ) {
         return SemanticRole::Identifier;
@@ -84,7 +83,6 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
         &normalized,
         &[
             "date",
-            "date of birth",
             "dob",
             "expiry",
             "expiration",
@@ -92,9 +90,6 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
             "as of",
             "asof",
             "snapshot",
-            "reporting date",
-            "run date",
-            "extract date",
         ],
     ) {
         return SemanticRole::Date;
@@ -108,10 +103,8 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     if has_any(
         &normalized,
         &[
-            "number of",
             "number ",
             "num ",
-            "num days",
             "nbr ",
             "no promises",
             "count",
@@ -147,7 +140,7 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     if has_any(&normalized, &["term", "maturity"]) {
         return SemanticRole::Term;
     }
-    if has_any(&normalized, &["payment", "repayment", "paid"]) {
+    if has_any(&normalized, &["payment", "paid"]) {
         return SemanticRole::Payment;
     }
     if has_any(
@@ -156,7 +149,7 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     ) {
         return SemanticRole::Limit;
     }
-    if has_any(&normalized, &["balance transfer", "balance transfers"]) {
+    if has_any(&normalized, &["balance transfer"]) {
         return SemanticRole::Amount;
     }
     if has_any(&normalized, &["balance", "exposure", "outstanding"]) {
@@ -165,18 +158,8 @@ pub fn infer_role(name: &str, unique_count: usize, is_numeric: bool) -> Semantic
     if has_any(
         &normalized,
         &[
-            "amount",
-            "turnover",
-            "income",
-            "debit",
-            "credit",
-            "advance",
-            "value of",
-            "value ",
-            "purchase",
-            "transfer",
-            "cheque",
-            "asset",
+            "amount", "turnover", "income", "debit", "credit", "advance", "value of", "value ",
+            "purchase", "transfer", "cheque", "asset",
         ],
     ) {
         return SemanticRole::Amount;

@@ -39,12 +39,6 @@ pub fn estimate_cross(
     }
 }
 
-pub fn estimated_compute_cost(rows: usize, depth: usize, cardinality: usize) -> f64 {
-    let row_cost = (rows.max(1) as f64).ln_1p();
-    let cardinality_cost = (cardinality.max(1) as f64).log2().max(1.0);
-    row_cost * cardinality_cost * (1.0 + 0.2 * depth.saturating_sub(1) as f64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

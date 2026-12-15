@@ -32,7 +32,7 @@ It resolves `fast`, `balanced`, or `full` effort and stops before expensive work
   "columns": 180,
   "semantic_counts": {"balance": 12, "payment": 12, "segment": 3},
   "temporal_series": [{"name": "balance", "points": 12}],
-  "available_families": ["ratios", "temporal_series", "..."],
+  "available_families": ["business_ratio", "temporal_series", "temporal_window"],
   "feature_budget": 192,
   "max_depth": 4
 }
@@ -44,7 +44,7 @@ The callback may return only the closed directive:
 
 ```json
 {
-  "prioritize_families": ["ratios", "temporal_series"],
+  "prioritize_families": ["business_ratio", "temporal_series"],
   "deprioritize_families": ["shape"],
   "deny_families": [],
   "prioritize_series": ["payment", "balance"],

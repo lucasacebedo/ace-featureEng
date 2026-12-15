@@ -53,4 +53,4 @@ The deterministic compute planner is authoritative for latency/memory safety. An
 
 ## GPU
 
-`wgpu` is retained for portable hardware discovery and future kernels. Alpha.1 does not route the mixed feature graph to GPU merely because a GPU exists. GPU execution becomes a default only after measured break-even + numerical parity on macOS/Metal and Windows/D3D12 or Vulkan.
+`wgpu` is retained for portable hardware discovery and future kernels. The current alpha does not route the mixed feature graph to GPU merely because a GPU exists. GPU execution becomes a default only after measured break-even + numerical parity on macOS/Metal and Windows/D3D12 or Vulkan.

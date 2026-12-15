@@ -1,20 +1,21 @@
 # Risk Feature Grammar
 
-The alpha recognises semantic roles and proposes a bounded set of high-value feature families.
+The engine recognises semantic roles and proposes a bounded set of feature families. Anonymous numeric columns receive only signed-log shape and a missingness flag.
 
-| Family | Examples |
+| Family | What is actually planned |
 |---|---|
-| Utilisation | current balance / current limit; highest balance / limit |
-| Repayment capacity | payment / balance; payment / payment due |
-| Arrears burden | current arrears / balance; arrears positive flag |
-| Behavioural recency | days since last payment buckets; time-since-event flags |
-| Delinquency severity | worst status buckets; status-positive flags |
-| Trend / window contrast | recent window vs longer window ratios and deltas |
-| Payment reliability | reversal counts; broken-promise counts; count × recency |
-| Exposure evolution | current / original balance; current minus average balance |
-| Secured exposure | current balance / collateral proxy; LTV transformations |
-| Segment-conditioned behaviour | segment × severity; segment × recency; segment × flag |
-| Controlled composite | amount-bucket × flag × recency-bucket × segment, only when ACG accepts |
-| Missingness | missing indicators for behaviourally meaningful fields |
+| Business ratios | Whitelisted pairs such as utilisation, payment coverage, arrears burden, remaining balance or principal, loan-to-value, debit/credit mix and cash-advance share |
+| Business events | First-payment default when a delinquency status and account tenure are both present |
+| Business windows | L3M, L6M and L12M aggregates on recognized monthly series: mean, sum, min, max, nonzero count, or delinquency counts, depending on the concept |
+| Window ratios | Sum-ratio of aligned monthly series, including current balance or arrears over its own recent average |
+| Temporal series | Ten fused metrics per monthly group: mean, volatility, slope, minimum, maximum, nonzero count, range position, momentum, current-to-mean ratio, recent-versus-previous ratio |
+| Temporal windows | Recent/long and recent/previous ratio and delta for aggregate columns such as `payment_L3M` |
+| Shape | Signed log1p for amount, balance, arrears and generic numeric columns |
+| Missingness | Missing flag for amount, balance, payment, arrears, count, status, recency and generic numeric columns |
+| Flags | Positive flag for amount-like fields, counts and status |
+| Recency | Log bucket for recency and tenure |
+| Delinquency | Severity bucket for status |
+| Controlled cross | Hashed cross of high-priority categorical or recency pairs when the cardinality guard accepts it |
+| Amount × flag | Product of a flag and an amount-like column |
 
-The grammar is deliberately domain-bounded. It does not generate arbitrary polynomial powers or all pairwise arithmetic combinations.
+The grammar does not generate polynomial powers, arbitrary numeric pairs, or four-way composites. The Python reference also emits a missing flag for `limit` and `payment_due`.

@@ -1,13 +1,13 @@
 # Roadmap
 
-## 0.2.0 alpha.1 — current branch
+## 0.3.0a1 — current
 
 Performance and temporal core:
 
 - bounded micro-profile and calibration;
 - time/memory preflight;
 - automatic effort policy;
-- fused temporal core including RSI/trend/acceleration/volatility/momentum/drawdown;
+- fused temporal core: mean, volatility, slope, extrema, nonzero count, range position, momentum, current-to-mean ratio and recent-versus-previous ratio;
 - quality-first discovery sample;
 - stable categorical encoding;
 - chunked pandas transform;
@@ -16,7 +16,7 @@ Performance and temporal core:
 - optional metadata-only hybrid planner;
 - native parity tests and stricter CI.
 
-## Next: only after alpha.1 benchmark gates
+## Next: only after benchmark gates
 
 Quality:
 
@@ -27,6 +27,9 @@ Quality:
 
 Temporal candidates:
 
+- RSI;
+- acceleration;
+- normalized maximum drawdown;
 - threshold frequency/persistence;
 - run lengths;
 - autocorrelation;

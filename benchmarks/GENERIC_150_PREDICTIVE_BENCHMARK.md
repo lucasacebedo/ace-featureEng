@@ -36,10 +36,9 @@ credit-scoring reference.
 
 ## Run on the Mac
 
-```bash
-cd /Users/lacebedo/ace-featureEng
-git pull --ff-only
+From the repository root:
 
+```bash
 ./benchmarks/run_generic_150_predictive_mac.sh --limit 3
 ```
 

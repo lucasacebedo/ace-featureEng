@@ -11,10 +11,7 @@ import pandas as pd
 @dataclass(frozen=True)
 class AutoConfig:
     rows: int
-    cols: int
-    max_depth: int
     max_features: int
-    beam_width: int
     max_cardinality: int
     min_cell_rows: int
     recency_bins: int = 8
@@ -25,11 +22,10 @@ class AutoConfig:
     def resolve(cls, rows: int, cols: int) -> AutoConfig:
         scale = math.ceil(math.sqrt(max(cols, 1)))
         max_features = min(768, max(128, 96 + 16 * scale))
-        beam_width = min(128, max(32, 24 + 4 * scale))
         min_cell_rows = min(250, max(10, math.ceil(rows * 0.0002)))
         support_cap = max(64, rows // max(1, min_cell_rows)) if rows else 64
         max_cardinality = min(4_096, max(128, support_cap))
-        return cls(rows, cols, 4, max_features, beam_width, max_cardinality, min_cell_rows)
+        return cls(rows, max_features, max_cardinality, min_cell_rows)
 
 
 def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
@@ -45,7 +41,7 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
     def any_(words: tuple[str, ...]) -> bool:
         return any(w in n for w in words)
 
-    if any_(("customer id", "account id", "loan id", "contract id", "identifier", "_id")):
+    if any_(("customer id", "account id", "loan id", "contract id", "identifier")):
         return "identifier"
     if any_(("segment", "region", "product type", "account type", "debt type", "purpose", "industry")):
         return "segment"
@@ -58,7 +54,6 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
     if any_(
         (
             "date",
-            "date of birth",
             "dob",
             "expiry",
             "expiration",
@@ -66,9 +61,6 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
             "as of",
             "asof",
             "snapshot",
-            "reporting date",
-            "run date",
-            "extract date",
         )
     ):
         return "date"
@@ -77,10 +69,8 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
     if any_(("arrears", "past due", "overdue")):
         return "arrears"
     if any_((
-        "number of",
         "number ",
         "num ",
-        "num days",
         "nbr ",
         "no promises",
         "count",
@@ -97,11 +87,11 @@ def infer_role(name: str, unique_count: int, is_numeric: bool) -> str:
         return "rate"
     if any_(("term", "maturity")):
         return "term"
-    if any_(("payment", "repayment", "paid")):
+    if any_(("payment", "paid")):
         return "payment"
     if any_(("credit limit", "current limit", " limit", "facility")):
         return "limit"
-    if any_(("balance transfer", "balance transfers")):
+    if any_(("balance transfer",)):
         return "amount"
     if any_(("balance", "exposure", "outstanding")):
         return "balance"
@@ -179,15 +169,10 @@ def plan_feature_specs(
 
     def pair_priority(a: str, b: str) -> float:
         priorities = {
-            frozenset(("balance", "limit")): 10.0,
-            frozenset(("payment", "balance")): 9.5,
-            frozenset(("payment", "payment_due")): 9.5,
-            frozenset(("arrears", "balance")): 9.0,
             frozenset(("recency", "status")): 8.5,
             frozenset(("segment", "status")): 8.5,
             frozenset(("segment", "recency")): 8.0,
             frozenset(("segment", "flag")): 7.5,
-            frozenset(("flag", "amount")): 7.5,
         }
         return priorities.get(frozenset((a, b)), 1.0)
 
@@ -196,7 +181,7 @@ def plan_feature_specs(
             a, b = roles[i], roles[j]
             priority = pair_priority(a, b)
             if priority >= 7.5 and all(
-                role in cat_like | {"recency", "tenure"} for role in (a, b)
+                role in cat_like | {"recency"} for role in (a, b)
             ):
                 ok, est, pressure = _cross_cardinality(
                     [a, b], [uniques[i], uniques[j]], cfg

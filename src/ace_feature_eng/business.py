@@ -11,7 +11,6 @@ from dataclasses import dataclass
 class BusinessConcept:
     concept: str
     confidence: float
-    reason: str
 
 
 @dataclass(frozen=True)
@@ -79,13 +78,13 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "saldo extracto",
         "saldo de extracto",
     ):
-        return BusinessConcept("statement_balance", 1.0, "statement-balance phrase")
+        return BusinessConcept("statement_balance", 1.0)
 
     if (
         _has(n, "original", "initial", "opening")
         and _has(n, "loan", "borrow", "principal", "balance", "amount", "monto", "saldo")
     ):
-        return BusinessConcept("original_amount", 1.0, "original/initial amount phrase")
+        return BusinessConcept("original_amount", 1.0)
 
     if _has(
         n,
@@ -96,29 +95,17 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "principal pendiente",
         "capital pendiente",
     ):
-        return BusinessConcept(
-            "outstanding_principal",
-            1.0,
-            "outstanding-principal phrase",
-        )
+        return BusinessConcept("outstanding_principal", 1.0)
 
     if (
         _has(n, "original asset", "initial asset", "original collateral", "valor activo original")
     ):
-        return BusinessConcept(
-            "original_asset_value",
-            1.0,
-            "original asset/collateral value phrase",
-        )
+        return BusinessConcept("original_asset_value", 1.0)
 
     if (
         _has(n, "current asset", "current collateral", "current property", "valor activo actual")
     ):
-        return BusinessConcept(
-            "current_asset_value",
-            1.0,
-            "current asset/collateral value phrase",
-        )
+        return BusinessConcept("current_asset_value", 1.0)
 
     if _has(
         n,
@@ -131,7 +118,7 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "valor garantia",
         "valor inmueble",
     ):
-        return BusinessConcept("asset_value", 0.9, "generic asset/collateral value phrase")
+        return BusinessConcept("asset_value", 0.9)
 
     if _has(
         n,
@@ -140,13 +127,13 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "adelanto efectivo",
         "anticipo efectivo",
     ):
-        return BusinessConcept("cash_advance", 1.0, "cash-advance phrase")
+        return BusinessConcept("cash_advance", 1.0)
 
     if _has(n, "broken promise", "broken promises", "promesa rota", "promesas rotas"):
-        return BusinessConcept("broken_promise", 1.0, "broken-promise phrase")
+        return BusinessConcept("broken_promise", 1.0)
 
     if _has(n, "promises made", "promise made", "promesas realizadas", "promesas hechas"):
-        return BusinessConcept("promise_made", 1.0, "promise-made phrase")
+        return BusinessConcept("promise_made", 1.0)
 
     if _has(
         n,
@@ -156,13 +143,13 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "activos totales",
         "activos cliente",
     ):
-        return BusinessConcept("customer_assets", 0.95, "customer-assets phrase")
+        return BusinessConcept("customer_assets", 0.95)
 
     if _has(n, "minimum balance", "min balance", "saldo minimo"):
-        return BusinessConcept("minimum_balance", 1.0, "minimum-balance phrase")
+        return BusinessConcept("minimum_balance", 1.0)
 
     if _has(n, "maximum balance", "max balance", "saldo maximo"):
-        return BusinessConcept("maximum_balance", 1.0, "maximum-balance phrase")
+        return BusinessConcept("maximum_balance", 1.0)
 
     if _has(
         n,
@@ -172,10 +159,10 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "estado mora",
         "pagos incumplidos",
     ):
-        return BusinessConcept("delinquency_status", 1.0, "delinquency-status phrase")
+        return BusinessConcept("delinquency_status", 1.0)
 
     if _has(n, "account status", "customer status", "client status", "estado cuenta", "estado cliente"):
-        return BusinessConcept("account_status", 0.95, "ordinal status phrase")
+        return BusinessConcept("account_status", 0.95)
 
     if _has(
         n,
@@ -187,10 +174,10 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "cuota debida",
         "pago debido",
     ):
-        return BusinessConcept("payment_due", 1.0, "payment-due phrase")
+        return BusinessConcept("payment_due", 1.0)
 
     if _has(n, "arrears", "past due", "overdue", "mora", "vencido"):
-        return BusinessConcept("arrears", 1.0, "arrears/past-due phrase")
+        return BusinessConcept("arrears", 1.0)
 
     if _has(
         n,
@@ -200,7 +187,7 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "limite credito",
         "limite actual",
     ):
-        return BusinessConcept("credit_limit", 1.0, "credit-limit phrase")
+        return BusinessConcept("credit_limit", 1.0)
 
     if _has(
         n,
@@ -211,7 +198,7 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "debitos",
         "debito total",
     ):
-        return BusinessConcept("debit", 1.0, "debit-flow phrase")
+        return BusinessConcept("debit", 1.0)
 
     if _has(
         n,
@@ -222,7 +209,7 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "creditos",
         "credito total",
     ):
-        return BusinessConcept("credit", 1.0, "credit-flow phrase")
+        return BusinessConcept("credit", 1.0)
 
     if _has(
         n,
@@ -233,7 +220,7 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "pago",
         "pagos",
     ):
-        return BusinessConcept("payment", 0.95, "payment phrase")
+        return BusinessConcept("payment", 0.95)
 
     if _has(
         n,
@@ -242,24 +229,24 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "saldo actual",
         "saldo corriente",
     ):
-        return BusinessConcept("current_balance", 1.0, "current-balance phrase")
+        return BusinessConcept("current_balance", 1.0)
 
     if role == "limit":
-        return BusinessConcept("credit_limit", 0.78, "semantic limit role")
+        return BusinessConcept("credit_limit", 0.78)
     if role == "payment_due":
-        return BusinessConcept("payment_due", 0.80, "semantic payment-due role")
+        return BusinessConcept("payment_due", 0.80)
     if role == "payment":
-        return BusinessConcept("payment", 0.76, "semantic payment role")
+        return BusinessConcept("payment", 0.76)
     if role == "arrears":
-        return BusinessConcept("arrears", 0.80, "semantic arrears role")
+        return BusinessConcept("arrears", 0.80)
     if role == "balance":
-        return BusinessConcept("current_balance", 0.72, "semantic balance role")
+        return BusinessConcept("current_balance", 0.72)
     if role == "amount":
-        return BusinessConcept("amount", 0.55, "generic amount role")
+        return BusinessConcept("amount", 0.55)
     if role == "count":
-        return BusinessConcept("count", 0.70, "semantic count role")
+        return BusinessConcept("count", 0.70)
     if role == "status":
-        return BusinessConcept("status", 0.80, "semantic status role")
+        return BusinessConcept("status", 0.80)
     if _has(
         n,
         "months since account opened",
@@ -268,15 +255,15 @@ def infer_business_concept(name: str, semantic_role: str) -> BusinessConcept:
         "months on book",
         "meses desde apertura",
     ):
-        return BusinessConcept("account_tenure", 1.0, "account-tenure phrase")
+        return BusinessConcept("account_tenure", 1.0)
 
     if role == "recency":
-        return BusinessConcept("recency", 0.80, "semantic recency role")
+        return BusinessConcept("recency", 0.80)
     if role == "tenure":
-        return BusinessConcept("tenure", 0.80, "semantic tenure role")
+        return BusinessConcept("tenure", 0.80)
     if role == "date":
-        return BusinessConcept("date", 0.70, "semantic date role")
-    return BusinessConcept("unknown", 0.0, "no supported business concept")
+        return BusinessConcept("date", 0.70)
+    return BusinessConcept("unknown", 0.0)
 
 
 _TEMPORAL_SIGNATURES = (

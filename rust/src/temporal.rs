@@ -4,12 +4,9 @@ use serde::Deserialize;
 const EPS: f64 = 1.0e-12;
 pub const TEMPORAL_METRIC_COUNT: usize = 10;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Deserialize)]
 pub struct TemporalGroupSpec {
-    pub name: String,
     pub inputs: Vec<usize>,
-    pub periods: Vec<usize>,
 }
 
 #[inline]
@@ -112,10 +109,7 @@ where
     let momentum = last - first;
     let current_to_mean_ratio = safe_ratio(last, mean);
 
-    let recent_previous_ratio = if width >= recent_n * 2
-        && recent_count > 0
-        && previous_count > 0
-    {
+    let recent_previous_ratio = if width >= recent_n * 2 && recent_count > 0 && previous_count > 0 {
         safe_ratio(
             recent_sum / recent_count as f64,
             previous_sum / previous_count as f64,
@@ -206,12 +200,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rising_series_has_high_rsi_and_positive_slope() {
+    fn rising_series_has_positive_slope_and_full_range() {
         let data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
         let groups = [TemporalGroupSpec {
-            name: "balance".into(),
             inputs: (0..6).collect(),
-            periods: (1..=6).rev().collect(),
         }];
         let out = transform(&data, 1, 6, &groups);
         assert!(out[2] > 0.0);
@@ -224,9 +216,7 @@ mod tests {
     fn flat_series_has_expected_business_metrics() {
         let data = [4.0, 4.0, 4.0, 4.0];
         let groups = [TemporalGroupSpec {
-            name: "x".into(),
             inputs: vec![0, 1, 2, 3],
-            periods: vec![4, 3, 2, 1],
         }];
         let out = transform(&data, 1, 4, &groups);
         assert_eq!(out[3], 4.0);
