@@ -19,6 +19,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::cpu;
+use crate::state::{MatrixSketch, NumericSketch};
 use crate::temporal::{self, TemporalGroupSpec};
 use crate::types::FeatureSpec;
 
@@ -476,6 +477,44 @@ pub fn transform_arrow<'py>(
     }
     let final_schema = output_schema(&ordered_schema, &generated_names, keep_original);
     PyTable::try_new(output_batches, final_schema)?.into_arro3(py)
+}
+
+pub fn sufficient_stats_arrow(table: PyTable, names_json: &str) -> PyResult<String> {
+    let requested: Vec<String> = serde_json::from_str(names_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let (batches, schema) = table.into_inner();
+    let positions = if requested.is_empty() {
+        (0..schema.fields().len()).collect::<Vec<_>>()
+    } else {
+        expected_positions(schema.as_ref(), &requested).map_err(PyValueError::new_err)?
+    };
+    let mut stats = vec![NumericSketch::default(); positions.len()];
+    let mut rows = 0usize;
+
+    for batch in batches {
+        let ordered = batch
+            .project(&positions)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        rows = rows.saturating_add(ordered.num_rows());
+        stats
+            .par_iter_mut()
+            .zip(ordered.columns().par_iter())
+            .try_for_each(|(summary, array)| -> Result<(), String> {
+                let view = ColumnView::from_array(array)?;
+                for row in 0..ordered.num_rows() {
+                    summary.update(view.value(row));
+                }
+                Ok(())
+            })
+            .map_err(PyRuntimeError::new_err)?;
+    }
+
+    serde_json::to_string(&MatrixSketch {
+        rows,
+        columns: positions.len(),
+        stats,
+    })
+    .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 pub fn parquet_info(path: &str) -> PyResult<String> {

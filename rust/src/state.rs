@@ -5,9 +5,9 @@
 //! This is the foundation for distributed / incremental feature discovery.
 
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NumericSketch {
     pub observed: u64,
     pub missing: u64,
@@ -58,24 +58,9 @@ impl NumericSketch {
         self.max = self.max.max(other.max);
     }
 
-    pub fn mean(&self) -> f64 {
-        if self.observed == 0 {
-            f64::NAN
-        } else {
-            self.sum / self.observed as f64
-        }
-    }
-
-    pub fn variance(&self) -> f64 {
-        if self.observed == 0 {
-            return f64::NAN;
-        }
-        let mean = self.mean();
-        (self.sum_sq / self.observed as f64 - mean * mean).max(0.0)
-    }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatrixSketch {
     pub rows: usize,
     pub columns: usize,
@@ -122,9 +107,32 @@ pub fn summarize(data: &[f64], rows: usize, cols: usize) -> MatrixSketch {
     }
 }
 
+
+pub fn merge(left: &MatrixSketch, right: &MatrixSketch) -> Result<MatrixSketch, String> {
+    if left.columns != right.columns || left.stats.len() != right.stats.len() {
+        return Err("cannot merge sufficient states with different widths".to_string());
+    }
+    let mut stats = left.stats.clone();
+    for (target, source) in stats.iter_mut().zip(&right.stats) {
+        target.merge(source);
+    }
+    Ok(MatrixSketch {
+        rows: left.rows.saturating_add(right.rows),
+        columns: left.columns,
+        stats,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_rejects_mismatched_widths() {
+        let left = summarize(&[1.0, 2.0], 1, 2);
+        let right = summarize(&[1.0, 2.0, 3.0], 1, 3);
+        assert!(merge(&left, &right).is_err());
+    }
 
     #[test]
     fn merged_sketch_matches_single_pass() {

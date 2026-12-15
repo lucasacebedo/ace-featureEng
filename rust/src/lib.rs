@@ -153,6 +153,23 @@ fn transform_arrow<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (table, names_json = "[]"))]
+fn sufficient_stats_arrow(table: PyTable, names_json: &str) -> PyResult<String> {
+    arrow_exec::sufficient_stats_arrow(table, names_json)
+}
+
+#[pyfunction]
+fn merge_sufficient_stats(left_json: &str, right_json: &str) -> PyResult<String> {
+    let left: state::MatrixSketch = serde_json::from_str(left_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let right: state::MatrixSketch = serde_json::from_str(right_json)
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    let merged = state::merge(&left, &right).map_err(PyValueError::new_err)?;
+    serde_json::to_string(&merged)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+}
+
+#[pyfunction]
 fn parquet_info(path: &str) -> PyResult<String> {
     arrow_exec::parquet_info(path)
 }
@@ -185,6 +202,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(transform_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_temporal_cpu, module)?)?;
     module.add_function(wrap_pyfunction!(transform_arrow, module)?)?;
+    module.add_function(wrap_pyfunction!(sufficient_stats_arrow, module)?)?;
+    module.add_function(wrap_pyfunction!(merge_sufficient_stats, module)?)?;
     module.add_function(wrap_pyfunction!(parquet_info, module)?)?;
     module.add_function(wrap_pyfunction!(calibrate_parquet, module)?)?;
     module.add_function(wrap_pyfunction!(transform_parquet_to_file, module)?)?;

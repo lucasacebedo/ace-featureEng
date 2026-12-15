@@ -941,6 +941,38 @@ class AceFeatureEngineer(TransformerMixin, BaseEstimator):
         recipe = self._native_payload()
         return _native.transform_arrow(table, recipe)
 
+    def sufficient_stats_arrow(self, table: Any) -> dict[str, Any]:
+        """Summarize only fitted-recipe source columns without copying numeric Arrow buffers."""
+        if _native is None or not hasattr(_native, "sufficient_stats_arrow"):
+            raise RuntimeError(
+                "Arrow sufficient-state execution requires the compiled ace-featureEng Rust extension"
+            )
+        self._native_payload()
+        names = list(getattr(self, "native_required_input_names_", ()))
+        return json.loads(
+            _native.sufficient_stats_arrow(
+                table,
+                json.dumps(names, separators=(",", ":")),
+            )
+        )
+
+    @staticmethod
+    def merge_sufficient_states(
+        left: dict[str, Any],
+        right: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Associatively merge two ACE State summaries without raw observations."""
+        if _native is None or not hasattr(_native, "merge_sufficient_stats"):
+            raise RuntimeError(
+                "ACE State merging requires the compiled ace-featureEng Rust extension"
+            )
+        return json.loads(
+            _native.merge_sufficient_stats(
+                json.dumps(left, separators=(",", ":")),
+                json.dumps(right, separators=(",", ":")),
+            )
+        )
+
     def iter_transform_arrow(self, batches):
         """Yield transformed Arrow-compatible batches without accumulating them.
 
