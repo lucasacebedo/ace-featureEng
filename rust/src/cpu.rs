@@ -1,8 +1,37 @@
+use std::sync::OnceLock;
+
 use rayon::prelude::*;
 
 use crate::types::{FeatureSpec, Operator};
 
 const EPS: f64 = 1.0e-12;
+
+const INTEGER_LUT_LIMIT: usize = 4_096;
+
+fn signed_log_lut() -> &'static Vec<f64> {
+    static LUT: OnceLock<Vec<f64>> = OnceLock::new();
+    LUT.get_or_init(|| {
+        (0..=INTEGER_LUT_LIMIT)
+            .map(|value| (value as f64).ln_1p())
+            .collect()
+    })
+}
+
+#[inline]
+fn signed_log1p_fast(value: f64) -> f64 {
+    if !value.is_finite() {
+        return f64::NAN;
+    }
+    let abs = value.abs();
+    if abs <= INTEGER_LUT_LIMIT as f64 {
+        let rounded = abs.round();
+        if (abs - rounded).abs() <= f64::EPSILON * abs.max(1.0) * 4.0 {
+            let mapped = signed_log_lut()[rounded as usize];
+            return value.signum() * mapped;
+        }
+    }
+    value.signum() * abs.ln_1p()
+}
 
 #[inline]
 fn splitmix64(mut value: u64) -> u64 {
@@ -194,14 +223,7 @@ where
                 }
             }
         }
-        Operator::SignedLog1p => {
-            let input = value(spec.inputs[0]);
-            if input.is_finite() {
-                input.signum() * input.abs().ln_1p()
-            } else {
-                f64::NAN
-            }
-        }
+        Operator::SignedLog1p => signed_log1p_fast(value(spec.inputs[0])),
         Operator::PositiveFlag => {
             let input = value(spec.inputs[0]);
             f64::from(input.is_finite() && input > 0.0)
@@ -251,8 +273,60 @@ where
         .par_iter()
         .map(|spec| {
             let mut output = Vec::with_capacity(rows);
-            for row in 0..rows {
-                output.push(compute(spec, |column| value_at(column, row)));
+            match spec.operator {
+                Operator::SignedLog1p if spec.inputs.len() == 1 => {
+                    let input = spec.inputs[0];
+                    for row in 0..rows {
+                        output.push(signed_log1p_fast(value_at(input, row)));
+                    }
+                }
+                Operator::MissingFlag if spec.inputs.len() == 1 => {
+                    let input = spec.inputs[0];
+                    for row in 0..rows {
+                        output.push(f64::from(!value_at(input, row).is_finite()));
+                    }
+                }
+                Operator::PositiveFlag if spec.inputs.len() == 1 => {
+                    let input = spec.inputs[0];
+                    for row in 0..rows {
+                        let value = value_at(input, row);
+                        output.push(f64::from(value.is_finite() && value > 0.0));
+                    }
+                }
+                Operator::Difference if spec.inputs.len() == 2 => {
+                    let left = spec.inputs[0];
+                    let right = spec.inputs[1];
+                    for row in 0..rows {
+                        output.push(value_at(left, row) - value_at(right, row));
+                    }
+                }
+                Operator::Product if spec.inputs.len() == 2 => {
+                    let left = spec.inputs[0];
+                    let right = spec.inputs[1];
+                    for row in 0..rows {
+                        output.push(value_at(left, row) * value_at(right, row));
+                    }
+                }
+                Operator::SafeRatio if spec.inputs.len() == 2 => {
+                    let numerator = spec.inputs[0];
+                    let denominator = spec.inputs[1];
+                    for row in 0..rows {
+                        let num = value_at(numerator, row);
+                        let den = value_at(denominator, row);
+                        output.push(
+                            if !num.is_finite() || !den.is_finite() || den.abs() <= EPS {
+                                f64::NAN
+                            } else {
+                                num / den
+                            },
+                        );
+                    }
+                }
+                _ => {
+                    for row in 0..rows {
+                        output.push(compute(spec, |column| value_at(column, row)));
+                    }
+                }
             }
             output
         })
@@ -304,6 +378,27 @@ mod tests {
     fn safe_ratio_never_panics_on_zero() {
         let output = transform(&[10.0, 0.0], 1, 2, &[ratio_spec()]);
         assert!(output[0].is_nan());
+    }
+
+    #[test]
+    fn accessor_path_matches_columnar_path_for_common_ops() {
+        let specs = vec![
+            ratio_spec(),
+            FeatureSpec {
+                name: "log".into(),
+                family: "shape".into(),
+                operator: Operator::SignedLog1p,
+                inputs: vec![0],
+                depth: 1,
+                estimated_cardinality: 4,
+                output_kind: OutputKind::Numeric,
+                priority: 1.0,
+            },
+        ];
+        let columns = vec![vec![10.0, 9.0, 0.0], vec![2.0, 3.0, 1.0]];
+        let expected = transform_columns(&columns, 3, &specs);
+        let actual = transform_accessor(3, &specs, |column, row| columns[column][row]);
+        assert_eq!(expected, actual);
     }
 
     #[test]
