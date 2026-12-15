@@ -420,119 +420,339 @@ where
         .sum()
 }
 
-pub fn checksum_accessor_fused<F>(
+const OPERATOR_COUNT: usize = 21;
+const OPERATORS: [Operator; OPERATOR_COUNT] = [
+    Operator::Identity,
+    Operator::SafeRatio,
+    Operator::Difference,
+    Operator::Product,
+    Operator::Mean,
+    Operator::Sum,
+    Operator::Minimum,
+    Operator::Maximum,
+    Operator::NonzeroCount,
+    Operator::SumRatio,
+    Operator::CountEqualOne,
+    Operator::CountGeOne,
+    Operator::CountGeTwo,
+    Operator::CountGeThree,
+    Operator::FirstPaymentDefault,
+    Operator::SignedLog1p,
+    Operator::PositiveFlag,
+    Operator::MissingFlag,
+    Operator::RecencyBucket,
+    Operator::SeverityBucket,
+    Operator::CrossHash,
+];
+
+#[inline]
+fn operator_index(operator: Operator) -> usize {
+    match operator {
+        Operator::Identity => 0,
+        Operator::SafeRatio => 1,
+        Operator::Difference => 2,
+        Operator::Product => 3,
+        Operator::Mean => 4,
+        Operator::Sum => 5,
+        Operator::Minimum => 6,
+        Operator::Maximum => 7,
+        Operator::NonzeroCount => 8,
+        Operator::SumRatio => 9,
+        Operator::CountEqualOne => 10,
+        Operator::CountGeOne => 11,
+        Operator::CountGeTwo => 12,
+        Operator::CountGeThree => 13,
+        Operator::FirstPaymentDefault => 14,
+        Operator::SignedLog1p => 15,
+        Operator::PositiveFlag => 16,
+        Operator::MissingFlag => 17,
+        Operator::RecencyBucket => 18,
+        Operator::SeverityBucket => 19,
+        Operator::CrossHash => 20,
+    }
+}
+
+#[derive(Debug)]
+pub struct FusedChecksumGroup {
+    inputs: Vec<usize>,
+    operations: Vec<(Operator, f64)>,
+}
+
+#[derive(Debug)]
+pub struct FusedChecksumProgram {
+    groups: Vec<FusedChecksumGroup>,
+}
+
+pub fn compile_checksum_program(specs: &[FeatureSpec]) -> FusedChecksumProgram {
+    let mut grouped: HashMap<Vec<usize>, [f64; OPERATOR_COUNT]> = HashMap::new();
+    for (feature_index, spec) in specs.iter().enumerate() {
+        let weights = grouped
+            .entry(spec.inputs.clone())
+            .or_insert([0.0; OPERATOR_COUNT]);
+        weights[operator_index(spec.operator)] +=
+            1.0e-18 * (feature_index as f64 + 1.0);
+    }
+    let groups = grouped
+        .into_iter()
+        .map(|(inputs, weights)| {
+            let operations = OPERATORS
+                .iter()
+                .copied()
+                .enumerate()
+                .filter_map(|(index, operator)| {
+                    let weight = weights[index];
+                    (weight != 0.0).then_some((operator, weight))
+                })
+                .collect();
+            FusedChecksumGroup { inputs, operations }
+        })
+        .collect();
+    FusedChecksumProgram { groups }
+}
+
+#[inline]
+fn cross_hash_loaded(values: &[f64]) -> f64 {
+    let mut state = 0xA0761D6478BD642Fu64;
+    for (position, &current) in values.iter().enumerate() {
+        let token = if current.is_finite() {
+            bucket(current.abs(), 16)
+                ^ current
+                    .to_bits()
+                    .rotate_left((position as u32 * 7) % u64::BITS)
+        } else {
+            0xDEADBEEFCAFEBABEu64
+        };
+        state = splitmix64(state ^ token ^ position as u64);
+    }
+    (state & ((1u64 << 52) - 1)) as f64
+}
+
+#[inline]
+fn compute_loaded(operator: Operator, values: &[f64]) -> f64 {
+    match operator {
+        Operator::Identity => values.first().copied().unwrap_or(f64::NAN),
+        Operator::SafeRatio => {
+            if values.len() < 2 {
+                return f64::NAN;
+            }
+            let numerator = values[0];
+            let denominator = values[1];
+            if !numerator.is_finite()
+                || !denominator.is_finite()
+                || denominator.abs() <= EPS
+            {
+                f64::NAN
+            } else {
+                numerator / denominator
+            }
+        }
+        Operator::Difference => {
+            if values.len() < 2 {
+                f64::NAN
+            } else {
+                values[0] - values[1]
+            }
+        }
+        Operator::Product => {
+            if values.len() < 2 {
+                f64::NAN
+            } else {
+                values[0] * values[1]
+            }
+        }
+        Operator::Mean | Operator::Sum => {
+            let mut sum = 0.0;
+            let mut count = 0usize;
+            for &value in values {
+                if value.is_finite() {
+                    sum += value;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                f64::NAN
+            } else if operator == Operator::Mean {
+                sum / count as f64
+            } else {
+                sum
+            }
+        }
+        Operator::Minimum => {
+            let mut result = f64::INFINITY;
+            let mut found = false;
+            for &value in values {
+                if value.is_finite() {
+                    result = result.min(value);
+                    found = true;
+                }
+            }
+            if found { result } else { f64::NAN }
+        }
+        Operator::Maximum => {
+            let mut result = f64::NEG_INFINITY;
+            let mut found = false;
+            for &value in values {
+                if value.is_finite() {
+                    result = result.max(value);
+                    found = true;
+                }
+            }
+            if found { result } else { f64::NAN }
+        }
+        Operator::NonzeroCount => {
+            let mut observed = 0usize;
+            let mut count = 0usize;
+            for &value in values {
+                if value.is_finite() {
+                    observed += 1;
+                    if value.abs() > EPS {
+                        count += 1;
+                    }
+                }
+            }
+            if observed > 0 { count as f64 } else { f64::NAN }
+        }
+        Operator::SumRatio => {
+            if values.len() < 2 || !values.len().is_multiple_of(2) {
+                f64::NAN
+            } else {
+                let split = values.len() / 2;
+                let mut num_sum = 0.0;
+                let mut den_sum = 0.0;
+                let mut num_count = 0usize;
+                let mut den_count = 0usize;
+                for &value in &values[..split] {
+                    if value.is_finite() {
+                        num_sum += value;
+                        num_count += 1;
+                    }
+                }
+                for &value in &values[split..] {
+                    if value.is_finite() {
+                        den_sum += value;
+                        den_count += 1;
+                    }
+                }
+                if num_count > 0 && den_count > 0 && den_sum.abs() > EPS {
+                    num_sum / den_sum
+                } else {
+                    f64::NAN
+                }
+            }
+        }
+        Operator::CountEqualOne
+        | Operator::CountGeOne
+        | Operator::CountGeTwo
+        | Operator::CountGeThree => {
+            let threshold = match operator {
+                Operator::CountGeTwo => 2.0,
+                Operator::CountGeThree => 3.0,
+                _ => 1.0,
+            };
+            let mut observed = 0usize;
+            let mut count = 0usize;
+            for &value in values {
+                if value.is_finite() {
+                    observed += 1;
+                    let hit = match operator {
+                        Operator::CountEqualOne => (value - 1.0).abs() <= EPS,
+                        _ => value >= threshold,
+                    };
+                    if hit {
+                        count += 1;
+                    }
+                }
+            }
+            if observed > 0 { count as f64 } else { f64::NAN }
+        }
+        Operator::FirstPaymentDefault => {
+            if values.len() < 2 {
+                f64::NAN
+            } else if values[0].is_finite() && values[1].is_finite() {
+                f64::from(values[0] > 0.0 && (values[1] - 1.0).abs() <= EPS)
+            } else {
+                f64::NAN
+            }
+        }
+        Operator::SignedLog1p => values
+            .first()
+            .copied()
+            .map_or(f64::NAN, signed_log1p_fast),
+        Operator::PositiveFlag => values
+            .first()
+            .copied()
+            .map_or(0.0, |value| f64::from(value.is_finite() && value > 0.0)),
+        Operator::MissingFlag => values
+            .first()
+            .copied()
+            .map_or(1.0, |value| f64::from(!value.is_finite())),
+        Operator::RecencyBucket => {
+            bucket(values.first().copied().unwrap_or(f64::NAN), 8) as f64
+        }
+        Operator::SeverityBucket => {
+            let value = values.first().copied().unwrap_or(f64::NAN);
+            if value.is_finite() {
+                value.max(0.0).floor().min(5.0)
+            } else {
+                6.0
+            }
+        }
+        Operator::CrossHash => cross_hash_loaded(values),
+    }
+}
+
+pub fn checksum_compiled_accessor<F>(
     rows: usize,
-    specs: &[FeatureSpec],
+    program: &FusedChecksumProgram,
     value_at: F,
 ) -> f64
 where
     F: Fn(usize, usize) -> f64 + Sync,
 {
-    if rows == 0 || specs.is_empty() {
+    if rows == 0 || program.groups.is_empty() {
         return 0.0;
     }
-
-    let mut grouped: HashMap<Vec<usize>, Vec<(usize, &FeatureSpec)>> = HashMap::new();
-    for (feature_index, spec) in specs.iter().enumerate() {
-        grouped
-            .entry(spec.inputs.clone())
-            .or_default()
-            .push((feature_index, spec));
-    }
-    let groups = grouped.into_iter().collect::<Vec<_>>();
-
-    groups
-        .into_par_iter()
-        .map(|(inputs, members)| {
+    program
+        .groups
+        .par_iter()
+        .map(|group| {
             let mut checksum = 0.0_f64;
-            match inputs.as_slice() {
+            match group.inputs.as_slice() {
                 [input] => {
+                    let mut values = [0.0_f64; 1];
                     for row in 0..rows {
-                        let value = value_at(*input, row);
-                        for (feature_index, spec) in &members {
-                            let derived = match spec.operator {
-                                Operator::Identity => value,
-                                Operator::SignedLog1p => signed_log1p_fast(value),
-                                Operator::PositiveFlag => {
-                                    f64::from(value.is_finite() && value > 0.0)
-                                }
-                                Operator::MissingFlag => f64::from(!value.is_finite()),
-                                Operator::RecencyBucket => bucket(value, 8) as f64,
-                                Operator::SeverityBucket => {
-                                    if value.is_finite() {
-                                        value.max(0.0).floor().min(5.0)
-                                    } else {
-                                        6.0
-                                    }
-                                }
-                                _ => compute(spec, |_| value),
-                            };
+                        values[0] = value_at(*input, row);
+                        for &(operator, weight) in &group.operations {
+                            let derived = compute_loaded(operator, &values);
                             if derived.is_finite() {
-                                checksum += derived * 1.0e-18 * (*feature_index as f64 + 1.0);
+                                checksum += derived * weight;
                             }
                         }
                     }
                 }
                 [left, right] => {
+                    let mut values = [0.0_f64; 2];
                     for row in 0..rows {
-                        let left_value = value_at(*left, row);
-                        let right_value = value_at(*right, row);
-                        for (feature_index, spec) in &members {
-                            let derived = match spec.operator {
-                                Operator::SafeRatio => {
-                                    if left_value.is_finite()
-                                        && right_value.is_finite()
-                                        && right_value.abs() > EPS
-                                    {
-                                        left_value / right_value
-                                    } else {
-                                        f64::NAN
-                                    }
-                                }
-                                Operator::Difference => left_value - right_value,
-                                Operator::Product => left_value * right_value,
-                                Operator::FirstPaymentDefault => {
-                                    if left_value.is_finite() && right_value.is_finite() {
-                                        f64::from(
-                                            left_value > 0.0
-                                                && (right_value - 1.0).abs() <= EPS,
-                                        )
-                                    } else {
-                                        f64::NAN
-                                    }
-                                }
-                                _ => compute(spec, |column| {
-                                    if column == *left {
-                                        left_value
-                                    } else if column == *right {
-                                        right_value
-                                    } else {
-                                        f64::NAN
-                                    }
-                                }),
-                            };
+                        values[0] = value_at(*left, row);
+                        values[1] = value_at(*right, row);
+                        for &(operator, weight) in &group.operations {
+                            let derived = compute_loaded(operator, &values);
                             if derived.is_finite() {
-                                checksum += derived * 1.0e-18 * (*feature_index as f64 + 1.0);
+                                checksum += derived * weight;
                             }
                         }
                     }
                 }
                 _ => {
-                    let mut values = vec![0.0_f64; inputs.len()];
+                    let mut values = vec![0.0_f64; group.inputs.len()];
                     for row in 0..rows {
-                        for (position, input) in inputs.iter().copied().enumerate() {
+                        for (position, input) in group.inputs.iter().copied().enumerate() {
                             values[position] = value_at(input, row);
                         }
-                        for (feature_index, spec) in &members {
-                            let derived = compute(spec, |column| {
-                                inputs
-                                    .iter()
-                                    .position(|candidate| *candidate == column)
-                                    .and_then(|position| values.get(position).copied())
-                                    .unwrap_or(f64::NAN)
-                            });
+                        for &(operator, weight) in &group.operations {
+                            let derived = compute_loaded(operator, &values);
                             if derived.is_finite() {
-                                checksum += derived * 1.0e-18 * (*feature_index as f64 + 1.0);
+                                checksum += derived * weight;
                             }
                         }
                     }
@@ -541,6 +761,18 @@ where
             std::hint::black_box(checksum)
         })
         .sum()
+}
+
+pub fn checksum_accessor_fused<F>(
+    rows: usize,
+    specs: &[FeatureSpec],
+    value_at: F,
+) -> f64
+where
+    F: Fn(usize, usize) -> f64 + Sync,
+{
+    let program = compile_checksum_program(specs);
+    checksum_compiled_accessor(rows, &program, value_at)
 }
 
 #[allow(dead_code)]

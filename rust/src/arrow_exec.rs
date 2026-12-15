@@ -750,6 +750,7 @@ fn kernel_checksum_ordered_batch(
     groups: &[TemporalGroupSpec],
     selected_temporal: &[usize],
     strategy: KernelStrategy,
+    fused_program: &cpu::FusedChecksumProgram,
 ) -> Result<f64, String> {
     let columns = required_column_views(batch, batch.num_columns(), required)?;
     let value_at = |column: usize, row: usize| {
@@ -763,7 +764,7 @@ fn kernel_checksum_ordered_batch(
             cpu::checksum_accessor(batch.num_rows(), specs, &value_at)
         }
         KernelStrategy::FusedByInput => {
-            cpu::checksum_accessor_fused(batch.num_rows(), specs, &value_at)
+            cpu::checksum_compiled_accessor(batch.num_rows(), fused_program, &value_at)
         }
     };
     let temporal = temporal::checksum_accessor(
@@ -784,6 +785,7 @@ fn replay_kernel_batches(
     target_rows: u64,
     batch_rows: usize,
     strategy: KernelStrategy,
+    fused_program: &cpu::FusedChecksumProgram,
 ) -> Result<(f64, u64, f64), String> {
     if batches.is_empty() || target_rows == 0 {
         return Ok((0.0, 0, 0.0));
@@ -813,6 +815,7 @@ fn replay_kernel_batches(
                     groups,
                     selected_temporal,
                     strategy,
+                    fused_program,
                 )?;
                 processed += take as u64;
                 offset += take;
@@ -1030,6 +1033,7 @@ pub fn benchmark_arrow_kernel(
     };
     let generated_features = specs.len() + selected_temporal.len();
     let active_generated_features = active_specs.len() + selected_temporal.len();
+    let fused_program = cpu::compile_checksum_program(&active_specs);
     if generated_features == 0 {
         return Err(PyValueError::new_err(
             "Arrow kernel benchmark requires at least one generated feature",
@@ -1074,6 +1078,7 @@ pub fn benchmark_arrow_kernel(
                 probe_target,
                 batch_rows,
                 strategy,
+                &fused_program,
             )
             .map_err(PyRuntimeError::new_err)?;
             checksum += local_checksum;
@@ -1116,6 +1121,7 @@ pub fn benchmark_arrow_kernel(
             target_rows,
             best_batch_rows,
             best_strategy,
+            &fused_program,
         )
         .map_err(PyRuntimeError::new_err)?;
         checksum += local_checksum;
