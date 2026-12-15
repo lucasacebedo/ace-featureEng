@@ -10,7 +10,7 @@ permissions:
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/billion-stream-zero-copy]
     paths:
       - "rust/src/**"
       - "src/ace_feature_eng/**"
