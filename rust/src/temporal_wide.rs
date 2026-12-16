@@ -1,11 +1,18 @@
+#[cfg(target_arch = "x86_64")]
 use rayon::prelude::*;
 
-use crate::temporal::{RawAccum, TEMPORAL_METRIC_COUNT, TemporalGroupSpec, finish, write_group};
+use crate::temporal::TemporalGroupSpec;
+#[cfg(target_arch = "x86_64")]
+use crate::temporal::{RawAccum, TEMPORAL_METRIC_COUNT, finish, write_group};
 
+#[cfg(target_arch = "x86_64")]
 const TILE_ROWS: usize = 64;
+#[cfg(target_arch = "x86_64")]
 const LANES: usize = 8;
+#[cfg(target_arch = "x86_64")]
 const EPS: f64 = 1.0e-12;
 
+#[cfg(target_arch = "x86_64")]
 struct SeriesPlan {
     start: Option<usize>,
     recent_start: usize,
@@ -88,6 +95,7 @@ unsafe fn transform_avx512(
     out
 }
 
+#[cfg(target_arch = "x86_64")]
 fn allocate_output(len: usize) -> Vec<f64> {
     let mut raw = Vec::<std::mem::MaybeUninit<f64>>::with_capacity(len);
     // The kernel writes every output before it is read.
@@ -98,10 +106,12 @@ fn allocate_output(len: usize) -> Vec<f64> {
     unsafe { Vec::from_raw_parts(ptr, len, capacity) }
 }
 
+#[cfg(target_arch = "x86_64")]
 fn series_slots(packed: &[f64]) -> &[[f64; LANES]] {
     packed.as_chunks::<LANES>().0
 }
 
+#[cfg(target_arch = "x86_64")]
 fn pack_series(
     data: &[f64],
     cols: usize,
@@ -114,12 +124,9 @@ fn pack_series(
     if let Some(start) = start {
         let end = start + width;
         if end <= cols {
-            #[cfg(target_arch = "x86_64")]
             unsafe {
                 pack_contiguous(data, cols, row0, start, width, packed);
             }
-            #[cfg(not(target_arch = "x86_64"))]
-            pack_contiguous_scalar(data, cols, row0, start, width, packed);
             return;
         }
     }
@@ -127,23 +134,6 @@ fn pack_series(
         let row = &data[(row0 + lane) * cols..(row0 + lane + 1) * cols];
         for (position, &input) in inputs.iter().enumerate() {
             packed[position * LANES + lane] = row.get(input).copied().unwrap_or(f64::NAN);
-        }
-    }
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-fn pack_contiguous_scalar(
-    data: &[f64],
-    cols: usize,
-    row0: usize,
-    start: usize,
-    width: usize,
-    packed: &mut [f64],
-) {
-    for lane in 0..LANES {
-        let src = &data[(row0 + lane) * cols + start..(row0 + lane) * cols + start + width];
-        for (position, &value) in src.iter().enumerate() {
-            packed[position * LANES + lane] = value;
         }
     }
 }
@@ -173,6 +163,7 @@ unsafe fn pack_contiguous(
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 fn store_metrics(
     tile_out: &mut [f64],
     output_width: usize,
@@ -460,6 +451,7 @@ unsafe fn lane_f64(value: std::arch::x86_64::__m512d, lane: usize) -> f64 {
     buf[lane]
 }
 
+#[cfg(target_arch = "x86_64")]
 impl SeriesPlan {
     fn from_inputs(inputs: &[usize]) -> Self {
         let width = inputs.len();
@@ -476,6 +468,7 @@ impl SeriesPlan {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 fn contiguous_start(inputs: &[usize]) -> Option<usize> {
     let start = *inputs.first()?;
     inputs
