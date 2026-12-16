@@ -16,3 +16,6 @@ benchmarks/results/*.json
 .audit/
 autoresearch/results.tsv
 autoresearch/run.log
+
+# Noodle runtime state
+.noodle/

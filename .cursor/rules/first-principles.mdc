@@ -1,0 +1,19 @@
+---
+description: Principios primeros obligatorios para todo agente y toda acción
+alwaysApply: true
+---
+
+Todo agente y cada acción siguen la skill `first-principles` sin excepción. No hay exención por tamaño, prisa, costumbre u otro agente.
+
+En cada tarea, antes de actuar:
+
+1. El objetivo en una frase que no nombra la solución.
+2. Cada creencia marcada hecho (comprobado en esta tarea) o supuesto. Solo los hechos entran en la respuesta.
+3. Si vas a copiar un patrón, comprueba que la razón vale aquí.
+4. Separa límites reales de reglas heredadas. Si la razón ya no existe, la regla tampoco.
+5. Compara con la versión mínima que cumple el objetivo y reconstruye la respuesta solo con los hechos.
+6. El supuesto del que más depende el plan se prueba en pequeño antes de comprometerse.
+
+Las skills dicen en `schedule:` cuándo corren. El trabajo en varios pasos entra en el bucle: leer, lanzar un agente, dejarlo trabajar, juntar, repetir. Dos agentes a la vez usan worktrees distintos. Si el proyecto tiene Noodle, ese bucle es `noodle start`.
+
+La skill completa está en `~/.cursor/skills/first-principles/SKILL.md`. Léela. El usuario recibe el trabajo, no el formulario, salvo que pida el razonamiento.
