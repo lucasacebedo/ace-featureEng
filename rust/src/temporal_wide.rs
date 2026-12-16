@@ -1,9 +1,18 @@
 use rayon::prelude::*;
 
-use crate::temporal::{RawAccum, TEMPORAL_METRIC_COUNT, TemporalGroupSpec, finish, metrics_slice};
+use crate::temporal::{RawAccum, TEMPORAL_METRIC_COUNT, TemporalGroupSpec, finish, write_group};
 
-const TILE_ROWS: usize = 128;
+const TILE_ROWS: usize = 64;
 const LANES: usize = 8;
+const EPS: f64 = 1.0e-12;
+
+struct SeriesPlan {
+    start: Option<usize>,
+    recent_start: usize,
+    previous_start: usize,
+    previous_end: usize,
+    track_previous: bool,
+}
 
 pub fn try_transform(
     data: &[f64],
@@ -22,7 +31,6 @@ pub fn try_transform(
 }
 
 #[cfg(target_arch = "x86_64")]
-#[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
 unsafe fn transform_avx512(
     data: &[f64],
@@ -35,66 +43,103 @@ unsafe fn transform_avx512(
     }
     assert_eq!(data.len(), rows * cols);
     let output_width = groups.len() * TEMPORAL_METRIC_COUNT;
-    let mut out = vec![0.0_f64; rows * output_width];
+    let plans: Vec<SeriesPlan> = groups
+        .iter()
+        .map(|group| SeriesPlan::from_inputs(&group.inputs))
+        .collect();
+    let max_width = groups
+        .iter()
+        .map(|group| group.inputs.len())
+        .max()
+        .unwrap_or(0);
+    let mut out = allocate_output(rows * output_width);
     out.par_chunks_mut(output_width * TILE_ROWS)
         .enumerate()
-        .for_each(|(tile_index, tile_out)| {
-            let row0 = tile_index * TILE_ROWS;
-            let nrows = tile_out.len() / output_width;
-            let mut packed = vec![0.0_f64; cols * nrows];
-            for local in 0..nrows {
-                let src = &data[(row0 + local) * cols..(row0 + local + 1) * cols];
-                for col in 0..cols {
-                    packed[col * nrows + local] = src[col];
-                }
-            }
-            let simd_rows = nrows - (nrows % LANES);
-            for (group_index, group) in groups.iter().enumerate() {
-                let mut row = 0usize;
-                while row + LANES <= simd_rows {
-                    write_block(
-                        &packed,
-                        nrows,
-                        &group.inputs,
-                        row,
-                        tile_out,
-                        output_width,
-                        group_index,
-                    );
-                    row += LANES;
-                }
-            }
-            for local in simd_rows..nrows {
-                let src = &data[(row0 + local) * cols..(row0 + local + 1) * cols];
-                let out_row = &mut tile_out[local * output_width..(local + 1) * output_width];
-                for (group_index, group) in groups.iter().enumerate() {
-                    let start = group_index * TEMPORAL_METRIC_COUNT;
-                    let mut series = Vec::with_capacity(group.inputs.len());
-                    for &input in &group.inputs {
-                        series.push(src.get(input).copied().unwrap_or(f64::NAN));
+        .for_each_init(
+            || vec![0.0_f64; max_width.max(1) * LANES],
+            |packed, (tile_index, tile_out)| {
+                let row0 = tile_index * TILE_ROWS;
+                let nrows = tile_out.len() / output_width;
+                let simd_rows = nrows - (nrows % LANES);
+                let mut local = 0usize;
+                while local + LANES <= simd_rows {
+                    for (group_index, (group, plan)) in groups.iter().zip(plans.iter()).enumerate()
+                    {
+                        pack_series(data, cols, row0 + local, &group.inputs, plan.start, packed);
+                        let metrics = unsafe { eval_series(packed, group.inputs.len(), plan) };
+                        store_metrics(tile_out, output_width, local, group_index, &metrics);
                     }
-                    metrics_slice(&series, &mut out_row[start..start + TEMPORAL_METRIC_COUNT]);
+                    local += LANES;
                 }
-            }
-        });
+                for row in simd_rows..nrows {
+                    let src = &data[(row0 + row) * cols..(row0 + row + 1) * cols];
+                    let out_row = &mut tile_out[row * output_width..(row + 1) * output_width];
+                    for (group_index, group) in groups.iter().enumerate() {
+                        let start = group_index * TEMPORAL_METRIC_COUNT;
+                        write_group(
+                            src,
+                            &group.inputs,
+                            &mut out_row[start..start + TEMPORAL_METRIC_COUNT],
+                        );
+                    }
+                }
+            },
+        );
     out
 }
 
-#[cfg(target_arch = "x86_64")]
-#[allow(unsafe_op_in_unsafe_fn)]
-#[target_feature(enable = "avx512f")]
-unsafe fn write_block(
-    packed: &[f64],
-    nrows: usize,
+fn allocate_output(len: usize) -> Vec<f64> {
+    let mut raw = Vec::<std::mem::MaybeUninit<f64>>::with_capacity(len);
+    // The kernel writes every output before it is read.
+    unsafe { raw.set_len(len) };
+    let ptr = raw.as_mut_ptr().cast::<f64>();
+    let capacity = raw.capacity();
+    std::mem::forget(raw);
+    unsafe { Vec::from_raw_parts(ptr, len, capacity) }
+}
+
+fn series_slots(packed: &[f64]) -> &[[f64; LANES]] {
+    packed.as_chunks::<LANES>().0
+}
+
+fn pack_series(
+    data: &[f64],
+    cols: usize,
+    row0: usize,
     inputs: &[usize],
-    row: usize,
+    start: Option<usize>,
+    packed: &mut [f64],
+) {
+    let width = inputs.len();
+    if let Some(start) = start {
+        let end = start + width;
+        if end <= cols {
+            for lane in 0..LANES {
+                let src = &data[(row0 + lane) * cols + start..(row0 + lane) * cols + end];
+                for (position, &value) in src.iter().enumerate() {
+                    packed[position * LANES + lane] = value;
+                }
+            }
+            return;
+        }
+    }
+    for lane in 0..LANES {
+        let row = &data[(row0 + lane) * cols..(row0 + lane + 1) * cols];
+        for (position, &input) in inputs.iter().enumerate() {
+            packed[position * LANES + lane] = row.get(input).copied().unwrap_or(f64::NAN);
+        }
+    }
+}
+
+fn store_metrics(
     tile_out: &mut [f64],
     output_width: usize,
+    local: usize,
     group_index: usize,
+    metrics: &[[f64; TEMPORAL_METRIC_COUNT]; LANES],
 ) {
-    let metrics = lanes_from_inputs(packed, nrows, inputs, row);
     for (lane, metric) in metrics.iter().enumerate() {
-        let start = (row + lane) * output_width + group_index * TEMPORAL_METRIC_COUNT;
+        let start = (local + lane) * output_width + group_index * TEMPORAL_METRIC_COUNT;
         tile_out[start..start + TEMPORAL_METRIC_COUNT].copy_from_slice(metric);
     }
 }
@@ -102,53 +147,53 @@ unsafe fn write_block(
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
-unsafe fn lanes_from_inputs(
+unsafe fn eval_series(
     packed: &[f64],
-    nrows: usize,
-    inputs: &[usize],
-    row: usize,
+    width: usize,
+    plan: &SeriesPlan,
 ) -> [[f64; TEMPORAL_METRIC_COUNT]; LANES] {
-    use std::arch::x86_64::*;
-
-    let width = inputs.len();
-    if width == 0 || nrows == 0 {
-        let nan = [f64::NAN; TEMPORAL_METRIC_COUNT];
-        return [nan; LANES];
+    if width == 0 {
+        return [[f64::NAN; TEMPORAL_METRIC_COUNT]; LANES];
     }
-    let cols = packed.len() / nrows;
-
-    let mut acc = SimdAccum::new();
-    let recent_n = width.min(3);
-    let recent_start = width - recent_n;
-    let previous_start = width.saturating_sub(recent_n * 2);
-    let previous_end = recent_start;
-    let track_previous = width >= recent_n * 2;
-
-    for (position, &input) in inputs.iter().enumerate() {
-        let value = if input < cols {
-            _mm512_loadu_pd(packed.as_ptr().add(input * nrows + row))
-        } else {
-            _mm512_set1_pd(f64::NAN)
-        };
-        acc.consume(
-            position,
-            value,
-            recent_start,
-            previous_start,
-            previous_end,
-            track_previous,
-        );
-    }
-
+    let moments = pass_moments(packed, width);
+    let extrema = pass_extrema(packed, width);
+    let windows = pass_windows(packed, width, plan);
+    let pairs = pass_pairs(packed, width);
+    let drawdown = pass_drawdown(packed, width);
     let mut metrics = [[0.0; TEMPORAL_METRIC_COUNT]; LANES];
     for (lane, metric) in metrics.iter_mut().enumerate() {
-        *metric = finish(&acc.lane(lane), width);
+        let raw = RawAccum {
+            count: lane_f64(moments.count, lane),
+            nonzero: lane_f64(moments.nonzero, lane),
+            sum: lane_f64(moments.sum, lane),
+            sumsq: lane_f64(moments.sumsq, lane),
+            sumx: lane_f64(moments.sumx, lane),
+            sumx2: lane_f64(moments.sumx2, lane),
+            sumxy: lane_f64(moments.sumxy, lane),
+            minimum: lane_f64(extrema.minimum, lane),
+            maximum: lane_f64(extrema.maximum, lane),
+            first: lane_f64(extrema.first, lane),
+            last: lane_f64(extrema.last, lane),
+            recent_sum: lane_f64(windows.recent_sum, lane),
+            recent_count: lane_f64(windows.recent_count, lane),
+            previous_sum: lane_f64(windows.previous_sum, lane),
+            previous_count: lane_f64(windows.previous_count, lane),
+            delta_count: lane_f64(pairs.delta_count, lane),
+            delta_sum: lane_f64(pairs.delta_sum, lane),
+            delta_sumx: lane_f64(pairs.delta_sumx, lane),
+            delta_sumx2: lane_f64(pairs.delta_sumx2, lane),
+            delta_sumxy: lane_f64(pairs.delta_sumxy, lane),
+            gain_sum: lane_f64(pairs.gain_sum, lane),
+            loss_sum: lane_f64(pairs.loss_sum, lane),
+            max_drawdown: lane_f64(drawdown, lane),
+        };
+        *metric = finish(&raw, width);
     }
     metrics
 }
 
 #[cfg(target_arch = "x86_64")]
-struct SimdAccum {
+struct Moments {
     count: std::arch::x86_64::__m512d,
     nonzero: std::arch::x86_64::__m512d,
     sum: std::arch::x86_64::__m512d,
@@ -156,14 +201,26 @@ struct SimdAccum {
     sumx: std::arch::x86_64::__m512d,
     sumx2: std::arch::x86_64::__m512d,
     sumxy: std::arch::x86_64::__m512d,
+}
+
+#[cfg(target_arch = "x86_64")]
+struct Extrema {
     minimum: std::arch::x86_64::__m512d,
     maximum: std::arch::x86_64::__m512d,
     first: std::arch::x86_64::__m512d,
     last: std::arch::x86_64::__m512d,
+}
+
+#[cfg(target_arch = "x86_64")]
+struct Windows {
     recent_sum: std::arch::x86_64::__m512d,
     recent_count: std::arch::x86_64::__m512d,
     previous_sum: std::arch::x86_64::__m512d,
     previous_count: std::arch::x86_64::__m512d,
+}
+
+#[cfg(target_arch = "x86_64")]
+struct Pairs {
     delta_count: std::arch::x86_64::__m512d,
     delta_sum: std::arch::x86_64::__m512d,
     delta_sumx: std::arch::x86_64::__m512d,
@@ -171,150 +228,175 @@ struct SimdAccum {
     delta_sumxy: std::arch::x86_64::__m512d,
     gain_sum: std::arch::x86_64::__m512d,
     loss_sum: std::arch::x86_64::__m512d,
-    peak: std::arch::x86_64::__m512d,
-    max_drawdown: std::arch::x86_64::__m512d,
-    prev_value: std::arch::x86_64::__m512d,
-    prev_finite: std::arch::x86_64::__mmask8,
-    seen: std::arch::x86_64::__mmask8,
 }
 
 #[cfg(target_arch = "x86_64")]
-impl SimdAccum {
-    #[allow(unsafe_op_in_unsafe_fn)]
-    #[target_feature(enable = "avx512f")]
-    unsafe fn new() -> Self {
-        use std::arch::x86_64::*;
-        Self {
-            count: _mm512_setzero_pd(),
-            nonzero: _mm512_setzero_pd(),
-            sum: _mm512_setzero_pd(),
-            sumsq: _mm512_setzero_pd(),
-            sumx: _mm512_setzero_pd(),
-            sumx2: _mm512_setzero_pd(),
-            sumxy: _mm512_setzero_pd(),
-            minimum: _mm512_set1_pd(f64::INFINITY),
-            maximum: _mm512_set1_pd(f64::NEG_INFINITY),
-            first: _mm512_set1_pd(f64::NAN),
-            last: _mm512_set1_pd(f64::NAN),
-            recent_sum: _mm512_setzero_pd(),
-            recent_count: _mm512_setzero_pd(),
-            previous_sum: _mm512_setzero_pd(),
-            previous_count: _mm512_setzero_pd(),
-            delta_count: _mm512_setzero_pd(),
-            delta_sum: _mm512_setzero_pd(),
-            delta_sumx: _mm512_setzero_pd(),
-            delta_sumx2: _mm512_setzero_pd(),
-            delta_sumxy: _mm512_setzero_pd(),
-            gain_sum: _mm512_setzero_pd(),
-            loss_sum: _mm512_setzero_pd(),
-            peak: _mm512_set1_pd(f64::NEG_INFINITY),
-            max_drawdown: _mm512_setzero_pd(),
-            prev_value: _mm512_setzero_pd(),
-            prev_finite: 0,
-            seen: 0,
+#[inline(never)]
+#[allow(unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx512f")]
+unsafe fn pass_moments(packed: &[f64], width: usize) -> Moments {
+    use std::arch::x86_64::*;
+    let mut count = _mm512_setzero_pd();
+    let mut nonzero = _mm512_setzero_pd();
+    let mut sum = _mm512_setzero_pd();
+    let mut sumsq = _mm512_setzero_pd();
+    let mut sumx = _mm512_setzero_pd();
+    let mut sumx2 = _mm512_setzero_pd();
+    let mut sumxy = _mm512_setzero_pd();
+    let one = _mm512_set1_pd(1.0);
+    let eps = _mm512_set1_pd(EPS);
+    for (position, slot) in series_slots(packed).iter().take(width).enumerate() {
+        let value = _mm512_loadu_pd(slot.as_ptr());
+        let finite = finite_mask(value);
+        let x = _mm512_set1_pd(position as f64);
+        count = _mm512_mask_add_pd(count, finite, count, one);
+        let abs = _mm512_max_pd(value, _mm512_sub_pd(_mm512_setzero_pd(), value));
+        let nz = finite & _mm512_cmp_pd_mask(abs, eps, _CMP_GT_OQ);
+        nonzero = _mm512_mask_add_pd(nonzero, nz, nonzero, one);
+        sum = _mm512_mask_add_pd(sum, finite, sum, value);
+        sumsq = _mm512_mask_add_pd(sumsq, finite, sumsq, _mm512_mul_pd(value, value));
+        sumx = _mm512_mask_add_pd(sumx, finite, sumx, x);
+        let x2 = _mm512_mul_pd(x, x);
+        sumx2 = _mm512_mask_add_pd(sumx2, finite, sumx2, x2);
+        sumxy = _mm512_mask_add_pd(sumxy, finite, sumxy, _mm512_mul_pd(x, value));
+    }
+    Moments {
+        count,
+        nonzero,
+        sum,
+        sumsq,
+        sumx,
+        sumx2,
+        sumxy,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[allow(unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx512f")]
+unsafe fn pass_extrema(packed: &[f64], width: usize) -> Extrema {
+    use std::arch::x86_64::*;
+    let mut minimum = _mm512_set1_pd(f64::INFINITY);
+    let mut maximum = _mm512_set1_pd(f64::NEG_INFINITY);
+    let mut first = _mm512_set1_pd(f64::NAN);
+    let mut last = _mm512_set1_pd(f64::NAN);
+    let mut seen = 0u8;
+    for slot in series_slots(packed).iter().take(width) {
+        let value = _mm512_loadu_pd(slot.as_ptr());
+        let finite = finite_mask(value);
+        let take_first = finite & !seen;
+        first = _mm512_mask_blend_pd(take_first, first, value);
+        seen |= finite;
+        last = _mm512_mask_blend_pd(finite, last, value);
+        minimum = _mm512_mask_min_pd(minimum, finite, minimum, value);
+        maximum = _mm512_mask_max_pd(maximum, finite, maximum, value);
+    }
+    Extrema {
+        minimum,
+        maximum,
+        first,
+        last,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[allow(unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx512f")]
+unsafe fn pass_windows(packed: &[f64], width: usize, plan: &SeriesPlan) -> Windows {
+    use std::arch::x86_64::*;
+    let mut recent_sum = _mm512_setzero_pd();
+    let mut recent_count = _mm512_setzero_pd();
+    let mut previous_sum = _mm512_setzero_pd();
+    let mut previous_count = _mm512_setzero_pd();
+    let one = _mm512_set1_pd(1.0);
+    for (position, slot) in series_slots(packed).iter().take(width).enumerate() {
+        let value = _mm512_loadu_pd(slot.as_ptr());
+        let finite = finite_mask(value);
+        if position >= plan.recent_start {
+            recent_sum = _mm512_mask_add_pd(recent_sum, finite, recent_sum, value);
+            recent_count = _mm512_mask_add_pd(recent_count, finite, recent_count, one);
+        }
+        if plan.track_previous && position >= plan.previous_start && position < plan.previous_end {
+            previous_sum = _mm512_mask_add_pd(previous_sum, finite, previous_sum, value);
+            previous_count = _mm512_mask_add_pd(previous_count, finite, previous_count, one);
         }
     }
+    Windows {
+        recent_sum,
+        recent_count,
+        previous_sum,
+        previous_count,
+    }
+}
 
-    #[allow(unsafe_op_in_unsafe_fn)]
-    #[target_feature(enable = "avx512f")]
-    unsafe fn consume(
-        &mut self,
-        position: usize,
-        value: std::arch::x86_64::__m512d,
-        recent_start: usize,
-        previous_start: usize,
-        previous_end: usize,
-        track_previous: bool,
-    ) {
-        use std::arch::x86_64::*;
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[allow(unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx512f")]
+unsafe fn pass_pairs(packed: &[f64], width: usize) -> Pairs {
+    use std::arch::x86_64::*;
+    let mut delta_count = _mm512_setzero_pd();
+    let mut delta_sum = _mm512_setzero_pd();
+    let mut delta_sumx = _mm512_setzero_pd();
+    let mut delta_sumx2 = _mm512_setzero_pd();
+    let mut delta_sumxy = _mm512_setzero_pd();
+    let mut gain_sum = _mm512_setzero_pd();
+    let mut loss_sum = _mm512_setzero_pd();
+    let mut prev_value = _mm512_setzero_pd();
+    let mut prev_finite = 0u8;
+    let one = _mm512_set1_pd(1.0);
+    let zero = _mm512_setzero_pd();
+    for (position, slot) in series_slots(packed).iter().take(width).enumerate() {
+        let value = _mm512_loadu_pd(slot.as_ptr());
         let finite = finite_mask(value);
-        let one = _mm512_set1_pd(1.0);
-        let zero = _mm512_setzero_pd();
-        let eps = _mm512_set1_pd(1.0e-12);
+        let pair = finite & prev_finite;
+        let delta = _mm512_sub_pd(value, prev_value);
         let x = _mm512_set1_pd(position as f64);
-        self.count = _mm512_mask_add_pd(self.count, finite, self.count, one);
-        let abs = _mm512_max_pd(value, _mm512_sub_pd(zero, value));
-        let nonzero = finite & _mm512_cmp_pd_mask(abs, eps, _CMP_GT_OQ);
-        self.nonzero = _mm512_mask_add_pd(self.nonzero, nonzero, self.nonzero, one);
-        self.sum = _mm512_mask_add_pd(self.sum, finite, self.sum, value);
-        let square = _mm512_mul_pd(value, value);
-        self.sumsq = _mm512_mask_add_pd(self.sumsq, finite, self.sumsq, square);
-        self.sumx = _mm512_mask_add_pd(self.sumx, finite, self.sumx, x);
         let x2 = _mm512_mul_pd(x, x);
-        self.sumx2 = _mm512_mask_add_pd(self.sumx2, finite, self.sumx2, x2);
-        let xy = _mm512_mul_pd(x, value);
-        self.sumxy = _mm512_mask_add_pd(self.sumxy, finite, self.sumxy, xy);
-        let take_first = finite & !self.seen;
-        self.first = _mm512_mask_blend_pd(take_first, self.first, value);
-        self.seen |= finite;
-        self.last = _mm512_mask_blend_pd(finite, self.last, value);
-        let min_v = _mm512_min_pd(self.minimum, value);
-        self.minimum = _mm512_mask_blend_pd(finite, self.minimum, min_v);
-        let max_v = _mm512_max_pd(self.maximum, value);
-        self.maximum = _mm512_mask_blend_pd(finite, self.maximum, max_v);
-        if position >= recent_start {
-            self.recent_sum = _mm512_mask_add_pd(self.recent_sum, finite, self.recent_sum, value);
-            self.recent_count =
-                _mm512_mask_add_pd(self.recent_count, finite, self.recent_count, one);
-        }
-        if track_previous && position >= previous_start && position < previous_end {
-            self.previous_sum =
-                _mm512_mask_add_pd(self.previous_sum, finite, self.previous_sum, value);
-            self.previous_count =
-                _mm512_mask_add_pd(self.previous_count, finite, self.previous_count, one);
-        }
-        let pair = finite & self.prev_finite;
-        let delta = _mm512_sub_pd(value, self.prev_value);
-        self.delta_count = _mm512_mask_add_pd(self.delta_count, pair, self.delta_count, one);
-        self.delta_sum = _mm512_mask_add_pd(self.delta_sum, pair, self.delta_sum, delta);
-        self.delta_sumx = _mm512_mask_add_pd(self.delta_sumx, pair, self.delta_sumx, x);
-        self.delta_sumx2 = _mm512_mask_add_pd(self.delta_sumx2, pair, self.delta_sumx2, x2);
-        let xd = _mm512_mul_pd(x, delta);
-        self.delta_sumxy = _mm512_mask_add_pd(self.delta_sumxy, pair, self.delta_sumxy, xd);
+        delta_count = _mm512_mask_add_pd(delta_count, pair, delta_count, one);
+        delta_sum = _mm512_mask_add_pd(delta_sum, pair, delta_sum, delta);
+        delta_sumx = _mm512_mask_add_pd(delta_sumx, pair, delta_sumx, x);
+        delta_sumx2 = _mm512_mask_add_pd(delta_sumx2, pair, delta_sumx2, x2);
+        delta_sumxy = _mm512_mask_add_pd(delta_sumxy, pair, delta_sumxy, _mm512_mul_pd(x, delta));
         let gain = _mm512_max_pd(delta, zero);
         let loss = _mm512_max_pd(_mm512_sub_pd(zero, delta), zero);
-        self.gain_sum = _mm512_mask_add_pd(self.gain_sum, pair, self.gain_sum, gain);
-        self.loss_sum = _mm512_mask_add_pd(self.loss_sum, pair, self.loss_sum, loss);
-        self.prev_value = _mm512_mask_blend_pd(finite, self.prev_value, value);
-        self.prev_finite = finite;
-        let new_peak = _mm512_max_pd(self.peak, value);
-        self.peak = _mm512_mask_blend_pd(finite, self.peak, new_peak);
-        let peak_ok = _mm512_cmp_pd_mask(self.peak, eps, _CMP_GT_OQ);
-        let dd_mask = finite & peak_ok;
-        let drawdown = _mm512_div_pd(_mm512_sub_pd(self.peak, value), self.peak);
-        let best = _mm512_max_pd(self.max_drawdown, drawdown);
-        self.max_drawdown = _mm512_mask_blend_pd(dd_mask, self.max_drawdown, best);
+        gain_sum = _mm512_mask_add_pd(gain_sum, pair, gain_sum, gain);
+        loss_sum = _mm512_mask_add_pd(loss_sum, pair, loss_sum, loss);
+        prev_value = _mm512_mask_blend_pd(finite, prev_value, value);
+        prev_finite = finite;
     }
+    Pairs {
+        delta_count,
+        delta_sum,
+        delta_sumx,
+        delta_sumx2,
+        delta_sumxy,
+        gain_sum,
+        loss_sum,
+    }
+}
 
-    #[allow(unsafe_op_in_unsafe_fn)]
-    #[target_feature(enable = "avx512f")]
-    unsafe fn lane(&self, lane: usize) -> RawAccum {
-        RawAccum {
-            count: lane_f64(self.count, lane),
-            nonzero: lane_f64(self.nonzero, lane),
-            sum: lane_f64(self.sum, lane),
-            sumsq: lane_f64(self.sumsq, lane),
-            sumx: lane_f64(self.sumx, lane),
-            sumx2: lane_f64(self.sumx2, lane),
-            sumxy: lane_f64(self.sumxy, lane),
-            minimum: lane_f64(self.minimum, lane),
-            maximum: lane_f64(self.maximum, lane),
-            first: lane_f64(self.first, lane),
-            last: lane_f64(self.last, lane),
-            recent_sum: lane_f64(self.recent_sum, lane),
-            recent_count: lane_f64(self.recent_count, lane),
-            previous_sum: lane_f64(self.previous_sum, lane),
-            previous_count: lane_f64(self.previous_count, lane),
-            delta_count: lane_f64(self.delta_count, lane),
-            delta_sum: lane_f64(self.delta_sum, lane),
-            delta_sumx: lane_f64(self.delta_sumx, lane),
-            delta_sumx2: lane_f64(self.delta_sumx2, lane),
-            delta_sumxy: lane_f64(self.delta_sumxy, lane),
-            gain_sum: lane_f64(self.gain_sum, lane),
-            loss_sum: lane_f64(self.loss_sum, lane),
-            max_drawdown: lane_f64(self.max_drawdown, lane),
-        }
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[allow(unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx512f")]
+unsafe fn pass_drawdown(packed: &[f64], width: usize) -> std::arch::x86_64::__m512d {
+    use std::arch::x86_64::*;
+    let mut peak = _mm512_set1_pd(f64::NEG_INFINITY);
+    let mut max_drawdown = _mm512_setzero_pd();
+    let eps = _mm512_set1_pd(EPS);
+    for slot in series_slots(packed).iter().take(width) {
+        let value = _mm512_loadu_pd(slot.as_ptr());
+        let finite = finite_mask(value);
+        peak = _mm512_mask_max_pd(peak, finite, peak, value);
+        let peak_ok = _mm512_cmp_pd_mask(peak, eps, _CMP_GT_OQ);
+        let drawdown = _mm512_div_pd(_mm512_sub_pd(peak, value), peak);
+        let best = _mm512_max_pd(max_drawdown, drawdown);
+        max_drawdown = _mm512_mask_blend_pd(finite & peak_ok, max_drawdown, best);
     }
+    max_drawdown
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -334,4 +416,44 @@ unsafe fn lane_f64(value: std::arch::x86_64::__m512d, lane: usize) -> f64 {
     let mut buf = [0.0_f64; LANES];
     _mm512_storeu_pd(buf.as_mut_ptr(), value);
     buf[lane]
+}
+
+impl SeriesPlan {
+    fn from_inputs(inputs: &[usize]) -> Self {
+        let width = inputs.len();
+        let recent_n = width.min(3);
+        let recent_start = width - recent_n;
+        let previous_start = width.saturating_sub(recent_n * 2);
+        Self {
+            start: contiguous_start(inputs),
+            recent_start,
+            previous_start,
+            previous_end: recent_start,
+            track_previous: width >= recent_n * 2,
+        }
+    }
+}
+
+fn contiguous_start(inputs: &[usize]) -> Option<usize> {
+    let start = *inputs.first()?;
+    inputs
+        .iter()
+        .enumerate()
+        .all(|(offset, index)| *index == start + offset)
+        .then_some(start)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_catalog_is_empty() {
+        let groups = [TemporalGroupSpec { inputs: vec![0, 1] }];
+        assert!(
+            try_transform(&[], 0, 2, &groups)
+                .unwrap_or_default()
+                .is_empty()
+        );
+    }
 }

@@ -225,7 +225,7 @@ pub(crate) fn metrics_slice(values: &[f64], out: &mut [f64]) {
     out.copy_from_slice(&finish(&accumulate(values), values.len()));
 }
 
-fn write_group(row: &[f64], inputs: &[usize], out: &mut [f64]) {
+pub(crate) fn write_group(row: &[f64], inputs: &[usize], out: &mut [f64]) {
     if let Some(start) = contiguous_start(inputs) {
         let end = start + inputs.len();
         if end <= row.len() {
