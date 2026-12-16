@@ -114,12 +114,12 @@ fn pack_series(
     if let Some(start) = start {
         let end = start + width;
         if end <= cols {
-            for lane in 0..LANES {
-                let src = &data[(row0 + lane) * cols + start..(row0 + lane) * cols + end];
-                for (position, &value) in src.iter().enumerate() {
-                    packed[position * LANES + lane] = value;
-                }
+            #[cfg(target_arch = "x86_64")]
+            unsafe {
+                pack_contiguous(data, cols, row0, start, width, packed);
             }
+            #[cfg(not(target_arch = "x86_64"))]
+            pack_contiguous_scalar(data, cols, row0, start, width, packed);
             return;
         }
     }
@@ -128,6 +128,48 @@ fn pack_series(
         for (position, &input) in inputs.iter().enumerate() {
             packed[position * LANES + lane] = row.get(input).copied().unwrap_or(f64::NAN);
         }
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn pack_contiguous_scalar(
+    data: &[f64],
+    cols: usize,
+    row0: usize,
+    start: usize,
+    width: usize,
+    packed: &mut [f64],
+) {
+    for lane in 0..LANES {
+        let src = &data[(row0 + lane) * cols + start..(row0 + lane) * cols + start + width];
+        for (position, &value) in src.iter().enumerate() {
+            packed[position * LANES + lane] = value;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx512f")]
+unsafe fn pack_contiguous(
+    data: &[f64],
+    cols: usize,
+    row0: usize,
+    start: usize,
+    width: usize,
+    packed: &mut [f64],
+) {
+    use std::arch::x86_64::*;
+    let mut index = [0_i64; LANES];
+    for (lane, slot) in index.iter_mut().enumerate() {
+        *slot = (lane * cols) as i64;
+    }
+    let offsets = _mm512_loadu_si512(index.as_ptr().cast());
+    let base = data.as_ptr().add(row0 * cols + start);
+    let (slots, _) = packed.as_chunks_mut::<LANES>();
+    for (position, slot) in slots.iter_mut().take(width).enumerate() {
+        let value = _mm512_i64gather_pd(offsets, base.add(position), 8);
+        _mm512_storeu_pd(slot.as_mut_ptr(), value);
     }
 }
 
