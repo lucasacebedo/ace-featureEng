@@ -255,11 +255,43 @@ fn transform_scalar(data: &[f64], rows: usize, cols: usize, specs: &[FeatureSpec
 }
 
 #[cfg(target_arch = "x86_64")]
+struct ColumnPlan {
+    columns: Vec<usize>,
+    slots: Vec<u16>,
+}
+
+#[cfg(target_arch = "x86_64")]
+fn column_plan(specs: &[FeatureSpec], cols: usize) -> Option<ColumnPlan> {
+    let mut used = vec![false; cols];
+    for spec in specs {
+        for &column in &spec.inputs {
+            used[column] = true;
+        }
+    }
+    let columns = used
+        .iter()
+        .enumerate()
+        .filter_map(|(column, seen)| seen.then_some(column))
+        .collect::<Vec<_>>();
+    if columns.len() > u16::MAX as usize {
+        return None;
+    }
+    let mut slots = vec![0_u16; cols];
+    for (slot, &column) in columns.iter().enumerate() {
+        slots[column] = slot as u16;
+    }
+    Some(ColumnPlan { columns, slots })
+}
+
+#[cfg(target_arch = "x86_64")]
 fn transform_avx512(data: &[f64], rows: usize, cols: usize, specs: &[FeatureSpec]) -> Vec<f64> {
     use std::mem::MaybeUninit;
 
     const TILE: usize = 64;
     const LANES: usize = 8;
+    let Some(plan) = column_plan(specs, cols) else {
+        return transform_scalar(data, rows, cols, specs);
+    };
     let width = specs.len();
     let mut raw = Vec::<MaybeUninit<f64>>::with_capacity(rows * width);
     // Every lane is written before the vector is read.
@@ -275,12 +307,22 @@ fn transform_avx512(data: &[f64], rows: usize, cols: usize, specs: &[FeatureSpec
             let row0 = chunk * TILE;
             let nrows = out.len() / width;
             let full = nrows / LANES * LANES;
+            let mut packed = vec![0.0; plan.columns.len() * LANES];
             let mut local = 0;
             while local < full {
                 let start = local * width;
                 let end = start + LANES * width;
                 unsafe {
-                    eval_block(data, cols, row0 + local, specs, &mut out[start..end]);
+                    pack_columns(data, cols, row0 + local, &plan.columns, &mut packed);
+                    eval_block(
+                        data,
+                        cols,
+                        row0 + local,
+                        specs,
+                        &packed,
+                        &plan.slots,
+                        &mut out[start..end],
+                    );
                 }
                 local += LANES;
             }
@@ -299,12 +341,12 @@ fn transform_avx512(data: &[f64], rows: usize, cols: usize, specs: &[FeatureSpec
 #[inline(never)]
 #[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
-unsafe fn eval_block(
+unsafe fn pack_columns(
     data: &[f64],
     cols: usize,
     row0: usize,
-    specs: &[FeatureSpec],
-    out: &mut [f64],
+    columns: &[usize],
+    packed: &mut [f64],
 ) {
     use std::arch::x86_64::*;
     let mut index = [0_i64; 8];
@@ -312,46 +354,58 @@ unsafe fn eval_block(
         *slot = (lane * cols) as i64;
     }
     let offsets = _mm512_loadu_si512(index.as_ptr().cast());
+    for (slot, &column) in columns.iter().enumerate() {
+        let value = gather_col(data, cols, row0, column, offsets);
+        _mm512_storeu_pd(packed.as_mut_ptr().add(slot * 8), value);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[allow(unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx512f")]
+unsafe fn eval_block(
+    data: &[f64],
+    cols: usize,
+    row0: usize,
+    specs: &[FeatureSpec],
+    packed: &[f64],
+    slots: &[u16],
+    out: &mut [f64],
+) {
+    use std::arch::x86_64::*;
     let width = specs.len();
     for (feature, spec) in specs.iter().enumerate() {
         let value = match spec.operator {
             Operator::SafeRatio if spec.inputs.len() >= 2 => {
-                safe_ratio_lanes(data, cols, row0, spec.inputs[0], spec.inputs[1], offsets)
+                safe_ratio_lanes(packed, slots, spec.inputs[0], spec.inputs[1])
             }
             Operator::Difference if spec.inputs.len() >= 2 => _mm512_sub_pd(
-                gather_col(data, cols, row0, spec.inputs[0], offsets),
-                gather_col(data, cols, row0, spec.inputs[1], offsets),
+                load_packed(packed, slots, spec.inputs[0]),
+                load_packed(packed, slots, spec.inputs[1]),
             ),
             Operator::Product if spec.inputs.len() >= 2 => _mm512_mul_pd(
-                gather_col(data, cols, row0, spec.inputs[0], offsets),
-                gather_col(data, cols, row0, spec.inputs[1], offsets),
+                load_packed(packed, slots, spec.inputs[0]),
+                load_packed(packed, slots, spec.inputs[1]),
             ),
             Operator::Mean => {
-                let (sum, count) = sum_columns(data, cols, row0, &spec.inputs, offsets);
+                let (sum, count) = sum_columns(packed, slots, &spec.inputs);
                 quotient_or_nan(sum, count)
             }
             Operator::Sum => {
-                let (sum, count) = sum_columns(data, cols, row0, &spec.inputs, offsets);
+                let (sum, count) = sum_columns(packed, slots, &spec.inputs);
                 value_or_nan(sum, count)
             }
-            Operator::Minimum => extreme_columns(data, cols, row0, &spec.inputs, offsets, true),
-            Operator::Maximum => extreme_columns(data, cols, row0, &spec.inputs, offsets, false),
-            Operator::SumRatio => sum_ratio_lanes(data, cols, row0, &spec.inputs, offsets),
-            Operator::NonzeroCount => nonzero_lanes(data, cols, row0, &spec.inputs, offsets),
-            Operator::CountEqualOne => {
-                count_lanes(data, cols, row0, &spec.inputs, offsets, 1.0, true)
-            }
-            Operator::CountGeOne => {
-                count_lanes(data, cols, row0, &spec.inputs, offsets, 1.0, false)
-            }
-            Operator::CountGeTwo => {
-                count_lanes(data, cols, row0, &spec.inputs, offsets, 2.0, false)
-            }
-            Operator::CountGeThree => {
-                count_lanes(data, cols, row0, &spec.inputs, offsets, 3.0, false)
-            }
+            Operator::Minimum => extreme_columns(packed, slots, &spec.inputs, true),
+            Operator::Maximum => extreme_columns(packed, slots, &spec.inputs, false),
+            Operator::SumRatio => sum_ratio_lanes(packed, slots, &spec.inputs),
+            Operator::NonzeroCount => nonzero_lanes(packed, slots, &spec.inputs),
+            Operator::CountEqualOne => count_lanes(packed, slots, &spec.inputs, 1.0, true),
+            Operator::CountGeOne => count_lanes(packed, slots, &spec.inputs, 1.0, false),
+            Operator::CountGeTwo => count_lanes(packed, slots, &spec.inputs, 2.0, false),
+            Operator::CountGeThree => count_lanes(packed, slots, &spec.inputs, 3.0, false),
             Operator::FirstPaymentDefault if spec.inputs.len() >= 2 => {
-                first_payment_lanes(data, cols, row0, spec.inputs[0], spec.inputs[1], offsets)
+                first_payment_lanes(packed, slots, spec.inputs[0], spec.inputs[1])
             }
             _ => {
                 for lane in 0..8 {
@@ -384,6 +438,15 @@ unsafe fn gather_col(
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
+unsafe fn load_packed(packed: &[f64], slots: &[u16], column: usize) -> std::arch::x86_64::__m512d {
+    use std::arch::x86_64::*;
+    let slot = *slots.get_unchecked(column) as usize;
+    _mm512_loadu_pd(packed.as_ptr().add(slot * 8))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_op_in_unsafe_fn)]
+#[target_feature(enable = "avx512f")]
 unsafe fn store_lanes(
     out: &mut [f64],
     width: usize,
@@ -403,16 +466,14 @@ unsafe fn store_lanes(
 #[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
 unsafe fn safe_ratio_lanes(
-    data: &[f64],
-    cols: usize,
-    row0: usize,
+    packed: &[f64],
+    slots: &[u16],
     numerator: usize,
     denominator: usize,
-    offsets: std::arch::x86_64::__m512i,
 ) -> std::arch::x86_64::__m512d {
     use std::arch::x86_64::*;
-    let num = gather_col(data, cols, row0, numerator, offsets);
-    let den = gather_col(data, cols, row0, denominator, offsets);
+    let num = load_packed(packed, slots, numerator);
+    let den = load_packed(packed, slots, denominator);
     let finite =
         _mm512_cmp_pd_mask(num, num, _CMP_EQ_OQ) & _mm512_cmp_pd_mask(den, den, _CMP_EQ_OQ);
     let abs = _mm512_max_pd(den, _mm512_sub_pd(_mm512_setzero_pd(), den));
@@ -425,18 +486,16 @@ unsafe fn safe_ratio_lanes(
 #[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
 unsafe fn sum_columns(
-    data: &[f64],
-    cols: usize,
-    row0: usize,
+    packed: &[f64],
+    slots: &[u16],
     inputs: &[usize],
-    offsets: std::arch::x86_64::__m512i,
 ) -> (std::arch::x86_64::__m512d, std::arch::x86_64::__m512d) {
     use std::arch::x86_64::*;
     let mut sum = _mm512_setzero_pd();
     let mut count = _mm512_setzero_pd();
     let one = _mm512_set1_pd(1.0);
     for &column in inputs {
-        let value = gather_col(data, cols, row0, column, offsets);
+        let value = load_packed(packed, slots, column);
         let finite = _mm512_cmp_pd_mask(value, value, _CMP_EQ_OQ);
         sum = _mm512_mask_add_pd(sum, finite, sum, value);
         count = _mm512_mask_add_pd(count, finite, count, one);
@@ -473,11 +532,9 @@ unsafe fn quotient_or_nan(
 #[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
 unsafe fn extreme_columns(
-    data: &[f64],
-    cols: usize,
-    row0: usize,
+    packed: &[f64],
+    slots: &[u16],
     inputs: &[usize],
-    offsets: std::arch::x86_64::__m512i,
     minimum: bool,
 ) -> std::arch::x86_64::__m512d {
     use std::arch::x86_64::*;
@@ -489,7 +546,7 @@ unsafe fn extreme_columns(
     let mut count = _mm512_setzero_pd();
     let one = _mm512_set1_pd(1.0);
     for &column in inputs {
-        let value = gather_col(data, cols, row0, column, offsets);
+        let value = load_packed(packed, slots, column);
         let finite = _mm512_cmp_pd_mask(value, value, _CMP_EQ_OQ);
         result = if minimum {
             _mm512_mask_min_pd(result, finite, result, value)
@@ -506,19 +563,17 @@ unsafe fn extreme_columns(
 #[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
 unsafe fn sum_ratio_lanes(
-    data: &[f64],
-    cols: usize,
-    row0: usize,
+    packed: &[f64],
+    slots: &[u16],
     inputs: &[usize],
-    offsets: std::arch::x86_64::__m512i,
 ) -> std::arch::x86_64::__m512d {
     use std::arch::x86_64::*;
     if inputs.len() < 2 || !inputs.len().is_multiple_of(2) {
         return _mm512_set1_pd(f64::NAN);
     }
     let split = inputs.len() / 2;
-    let (num_sum, num_count) = sum_columns(data, cols, row0, &inputs[..split], offsets);
-    let (den_sum, den_count) = sum_columns(data, cols, row0, &inputs[split..], offsets);
+    let (num_sum, num_count) = sum_columns(packed, slots, &inputs[..split]);
+    let (den_sum, den_count) = sum_columns(packed, slots, &inputs[split..]);
     let zero = _mm512_setzero_pd();
     let num_ok = _mm512_cmp_pd_mask(num_count, zero, _CMP_GT_OQ);
     let den_count_ok = _mm512_cmp_pd_mask(den_count, zero, _CMP_GT_OQ);
@@ -537,11 +592,9 @@ unsafe fn sum_ratio_lanes(
 #[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
 unsafe fn nonzero_lanes(
-    data: &[f64],
-    cols: usize,
-    row0: usize,
+    packed: &[f64],
+    slots: &[u16],
     inputs: &[usize],
-    offsets: std::arch::x86_64::__m512i,
 ) -> std::arch::x86_64::__m512d {
     use std::arch::x86_64::*;
     let mut count = _mm512_setzero_pd();
@@ -550,7 +603,7 @@ unsafe fn nonzero_lanes(
     let eps = _mm512_set1_pd(EPS);
     let zero = _mm512_setzero_pd();
     for &column in inputs {
-        let value = gather_col(data, cols, row0, column, offsets);
+        let value = load_packed(packed, slots, column);
         let finite = _mm512_cmp_pd_mask(value, value, _CMP_EQ_OQ);
         observed = _mm512_mask_add_pd(observed, finite, observed, one);
         let abs = _mm512_max_pd(value, _mm512_sub_pd(zero, value));
@@ -565,11 +618,9 @@ unsafe fn nonzero_lanes(
 #[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
 unsafe fn count_lanes(
-    data: &[f64],
-    cols: usize,
-    row0: usize,
+    packed: &[f64],
+    slots: &[u16],
     inputs: &[usize],
-    offsets: std::arch::x86_64::__m512i,
     threshold: f64,
     equal_one: bool,
 ) -> std::arch::x86_64::__m512d {
@@ -581,7 +632,7 @@ unsafe fn count_lanes(
     let eps = _mm512_set1_pd(EPS);
     let zero = _mm512_setzero_pd();
     for &column in inputs {
-        let value = gather_col(data, cols, row0, column, offsets);
+        let value = load_packed(packed, slots, column);
         let finite = _mm512_cmp_pd_mask(value, value, _CMP_EQ_OQ);
         observed = _mm512_mask_add_pd(observed, finite, observed, one);
         let hit = if equal_one {
@@ -601,16 +652,14 @@ unsafe fn count_lanes(
 #[allow(unsafe_op_in_unsafe_fn)]
 #[target_feature(enable = "avx512f")]
 unsafe fn first_payment_lanes(
-    data: &[f64],
-    cols: usize,
-    row0: usize,
+    packed: &[f64],
+    slots: &[u16],
     status: usize,
     tenure: usize,
-    offsets: std::arch::x86_64::__m512i,
 ) -> std::arch::x86_64::__m512d {
     use std::arch::x86_64::*;
-    let delinquency = gather_col(data, cols, row0, status, offsets);
-    let months = gather_col(data, cols, row0, tenure, offsets);
+    let delinquency = load_packed(packed, slots, status);
+    let months = load_packed(packed, slots, tenure);
     let zero = _mm512_setzero_pd();
     let one = _mm512_set1_pd(1.0);
     let finite = _mm512_cmp_pd_mask(delinquency, delinquency, _CMP_EQ_OQ)
