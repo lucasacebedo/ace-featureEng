@@ -7,7 +7,7 @@ Performance and temporal core:
 - bounded micro-profile and calibration;
 - time/memory preflight;
 - automatic effort policy;
-- fused temporal core: mean, volatility, slope, extrema, nonzero count, range position, momentum, current-to-mean ratio and recent-versus-previous ratio;
+- fused temporal core: mean, volatility, slope, extrema, nonzero count, range position, momentum, current-to-mean ratio, recent-versus-previous ratio, acceleration, RSI and normalized maximum drawdown;
 - quality-first discovery sample;
 - stable categorical encoding;
 - chunked pandas transform;
@@ -27,9 +27,6 @@ Quality:
 
 Temporal candidates:
 
-- RSI;
-- acceleration;
-- normalized maximum drawdown;
 - threshold frequency/persistence;
 - run lengths;
 - autocorrelation;

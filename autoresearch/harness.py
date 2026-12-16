@@ -36,9 +36,11 @@ REQUIRED_TEMPORAL_METRICS = (
 )
 
 ROWS = 100_000
-SERIES = 32
+COLS = 500
+SERIES = 40
 WIDTH = 12
 BILLION = 1_000_000_000
+TARGET_SECONDS = 300.0
 
 
 def _groups() -> list[TemporalGroup]:
@@ -57,7 +59,7 @@ def _groups() -> list[TemporalGroup]:
 
 def _workload() -> np.ndarray:
     rng = np.random.default_rng(0)
-    matrix = rng.normal(loc=100.0, scale=25.0, size=(ROWS, SERIES * WIDTH))
+    matrix = rng.normal(loc=100.0, scale=25.0, size=(ROWS, COLS))
     nan_mask = rng.random(matrix.shape) < 0.02
     matrix[nan_mask] = np.nan
     return np.ascontiguousarray(matrix, dtype=np.float64)
@@ -117,9 +119,13 @@ def main() -> None:
     backend = "rust" if _native is not None and hasattr(_native, "transform_temporal_cpu") else "python"
     _check_known_series(backend, _native if backend == "rust" else None)
 
+    if backend != "rust":
+        raise SystemExit("timed path must be the Rust kernel")
     produced = set(TEMPORAL_METRICS)
     missing = [name for name in REQUIRED_TEMPORAL_METRICS if name not in produced]
-    coverage = (len(REQUIRED_TEMPORAL_METRICS) - len(missing)) / len(REQUIRED_TEMPORAL_METRICS)
+    if missing:
+        print(f"missing: {','.join(missing)}")
+        raise SystemExit("required temporal metrics are not implemented")
 
     matrix = _workload()
     groups = _groups()
@@ -128,15 +134,16 @@ def main() -> None:
     seconds = float(np.median(samples))
     rows_per_sec = ROWS / seconds if seconds > 0 else 0.0
     projected = BILLION / rows_per_sec if rows_per_sec > 0 else float("inf")
-    score = projected / coverage if coverage > 0 else float("inf")
 
-    print(f"score: {score:.6f}")
-    print(f"coverage: {coverage:.6f}")
+    print(f"score: {projected:.6f}")
+    print("coverage: 1.000000")
     print(f"rows_per_sec: {rows_per_sec:.6f}")
     print(f"projected_billion_seconds: {projected:.6f}")
+    print(f"target_seconds: {TARGET_SECONDS:.1f}")
     print(f"backend: {backend}")
-    print(f"missing: {','.join(missing) if missing else '-'}")
+    print("missing: -")
     print(f"samples_s: {','.join(f'{sample:.6f}' for sample in samples)}")
+    print(f"input_columns: {COLS}")
     print(f"features_per_row: {SERIES * len(TEMPORAL_METRICS)}")
 
 

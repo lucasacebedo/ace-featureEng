@@ -185,6 +185,9 @@ TEMPORAL_METRICS: tuple[str, ...] = (
     "momentum",
     "current_to_mean_ratio",
     "recent_previous_ratio",
+    "acceleration",
+    "rsi",
+    "normalized_max_drawdown",
 )
 
 
@@ -272,6 +275,8 @@ def _group_metrics(values: np.ndarray) -> dict[str, np.ndarray]:
 
     current_to_mean_ratio = _safe_ratio(last, mean)
 
+    acceleration, rsi, drawdown = _path_metrics(values)
+
     recent_n = min(3, width)
     if width >= recent_n * 2:
         recent = _nanmean_rows(values[:, -recent_n:])
@@ -291,7 +296,74 @@ def _group_metrics(values: np.ndarray) -> dict[str, np.ndarray]:
         "momentum": momentum,
         "current_to_mean_ratio": current_to_mean_ratio,
         "recent_previous_ratio": recent_previous_ratio,
+        "acceleration": acceleration,
+        "rsi": rsi,
+        "normalized_max_drawdown": drawdown,
     }
+
+def _path_metrics(
+    values: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Acceleration, RSI and normalized peak drawdown.
+
+    A missing observation breaks the adjacent difference. The drawdown peak
+    carries across that gap. Definitions match the Rust kernel.
+    """
+
+    rows, width = values.shape
+    acceleration = np.full(rows, np.nan, dtype=np.float64)
+    rsi = np.full(rows, np.nan, dtype=np.float64)
+    drawdown = np.full(rows, np.nan, dtype=np.float64)
+    if width == 0:
+        return acceleration, rsi, drawdown
+
+    if width >= 2:
+        left = values[:, :-1]
+        right = values[:, 1:]
+        valid = np.isfinite(left) & np.isfinite(right)
+        pair_count = valid.sum(axis=1)
+        raw_delta = right - left
+        gain = np.where(valid & (raw_delta > 0.0), raw_delta, 0.0).sum(axis=1)
+        loss = np.where(valid & (raw_delta < 0.0), -raw_delta, 0.0).sum(axis=1)
+        has_pairs = pair_count > 0
+        avg_gain = np.divide(gain, pair_count, out=np.zeros(rows), where=has_pairs)
+        avg_loss = np.divide(loss, pair_count, out=np.zeros(rows), where=has_pairs)
+        flat = has_pairs & (avg_gain <= 1e-12) & (avg_loss <= 1e-12)
+        no_loss = has_pairs & (avg_loss <= 1e-12) & (avg_gain > 1e-12)
+        normal = has_pairs & (avg_loss > 1e-12)
+        rsi[flat] = 50.0
+        rsi[no_loss] = 100.0
+        rsi[normal] = 100.0 - (100.0 / (1.0 + avg_gain[normal] / avg_loss[normal]))
+
+        x = np.arange(1, width, dtype=np.float64)
+        n = pair_count.astype(np.float64)
+        sum_x = np.where(valid, x, 0.0).sum(axis=1)
+        sum_x2 = np.where(valid, x * x, 0.0).sum(axis=1)
+        sum_d = np.where(valid, raw_delta, 0.0).sum(axis=1)
+        sum_xd = np.where(valid, raw_delta * x, 0.0).sum(axis=1)
+        denom = n * sum_x2 - sum_x * sum_x
+        acceleration = np.divide(
+            n * sum_xd - sum_x * sum_d,
+            denom,
+            out=acceleration,
+            where=(n >= 2) & (np.abs(denom) > 1e-12),
+        )
+
+    peak = np.full(rows, -np.inf, dtype=np.float64)
+    running = np.zeros(rows, dtype=np.float64)
+    seen = np.zeros(rows, dtype=bool)
+    for position in range(width):
+        current = values[:, position]
+        finite = np.isfinite(current)
+        seen |= finite
+        peak = np.where(finite, np.maximum(peak, current), peak)
+        usable = finite & (peak > 1e-12)
+        step = np.zeros(rows, dtype=np.float64)
+        step[usable] = (peak[usable] - current[usable]) / peak[usable]
+        running = np.maximum(running, step)
+    drawdown[seen] = running[seen]
+    return acceleration, rsi, drawdown
+
 
 def _nanmean_rows(values: np.ndarray) -> np.ndarray:
     if values.shape[1] == 0:

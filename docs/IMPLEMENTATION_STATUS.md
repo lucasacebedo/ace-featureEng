@@ -16,8 +16,8 @@
 - quality-first bounded candidate grammar;
 - monthly temporal-series detection;
 - aggregate-window detection;
-- fused 10-metric temporal kernel in Python reference and Rust;
-- mean, volatility, slope, minimum, maximum, nonzero count, range position, momentum, current-to-mean ratio and recent-versus-previous ratio;
+- fused 13-metric temporal kernel in Python reference and Rust, with an AVX-512 row tile on x86-64;
+- mean, volatility, slope, minimum, maximum, nonzero count, range position, momentum, current-to-mean ratio, recent-versus-previous ratio, acceleration, RSI and normalized maximum drawdown;
 - bounded stratified discovery sample for binary supervised ranking;
 - fold-stability penalty for univariate Gini ranking;
 - leakage-resistant OOF smoothed target-rate scoring for discrete/categorical candidates;
@@ -42,7 +42,6 @@
 - incremental multivariate contribution scoring;
 - predictive-redundancy scoring;
 - group/time-aware inner discovery folds;
-- RSI, acceleration and normalized maximum drawdown;
 - threshold/run/autocorrelation/entropy/change-point/spectral families;
 - DataFusion/Vortex/Lance production backends;
 - autonomous external LLM dependency;
