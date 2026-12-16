@@ -1,21 +1,28 @@
-# Autoresearch — risk feature engine
+# Autoresearch — business feature catalog
 
 The human owns this file. The agent owns the implementation. The loop runs until the human says stop.
 
 ## Goal
 
-The human retargeted the loop: make the Rust kernel able to carry more calculations, not fewer.
+The human retargeted the loop again. Two things at once:
 
-Workload, projected from the frozen harness to this machine:
+- materialize the full business catalog below, not a smaller one
+- go for 1000× against the current column-at-a-time pandas style on that same catalog
 
-- 1e9 rows (mil millones)
-- 500 input columns in every row
-- hundreds of calculated outputs (the harness requires the full temporal catalog, 13 metrics per monthly series)
-- wall time at or under 300 seconds
+Workload, on this machine:
 
-`score` is the projected seconds. Lower is better. The catalog is a gate: a run that drops a required metric crashes and is discarded. Do not remove families, metrics, or input columns to make the number smaller. Speed has to come from a better Rust execution of the same work.
+- 1e9 rows (mil millones), projected from 100_000
+- 500 input columns
+- every required business feature plus the 13 temporal metrics on 40 monthly series
+- speedup target: 1000× versus the frozen pandas baseline in the harness
+
+`score` is the projected seconds of the Rust business kernel. Lower is better. A missing business feature or a missing temporal metric crashes the run. Do not remove families, metrics, or input columns to make the number smaller.
+
+The temporal kernel is a regression gate. Its projected seconds must stay at or under 1100. That is the kept 995-second run plus noise. A business speedup that blows the temporal gate is discarded.
 
 A wrong formula is a crash: discard it.
+
+The 1000× target is against pandas, not against a claim that the arithmetic can outrun memory. The harness prints the measured speedup. The keep rule is still the business score, with the catalog intact.
 
 ## What you can edit
 
@@ -33,11 +40,11 @@ Library code under `src/ace_feature_eng/` and `rust/src/`, plus tests and the do
 2. Change one thing.
 3. Commit it.
 4. Run `python autoresearch/harness.py > autoresearch/run.log 2>&1`.
-5. Read only the `score:`, `coverage:`, `rows_per_sec:`, `projected_billion_seconds:`, `backend:` and `missing:` lines. If they are absent, the run crashed: inspect the tail, fix a trivial break once, otherwise discard.
+5. Read only the `score:`, `coverage:`, `speedup_vs_pandas:`, `temporal_projected_seconds:`, `business_features:`, `backend:` and `missing:` lines. If they are absent, the run crashed: inspect the tail, fix a trivial break once, otherwise discard.
 6. Append a row to `autoresearch/results.tsv`. Do not commit that file or `run.log`.
-7. Keep the commit only when the catalog is complete and `score` is strictly lower than the best kept complete score. Otherwise `git reset --hard` back to that best commit. The first complete run becomes the baseline.
+7. Keep the commit only when the catalog is complete, the temporal gate passes, and `score` is strictly lower than the best kept score. Otherwise `git reset --hard` back to that best commit. The first complete run becomes the baseline.
 8. Do not stop to ask whether to continue.
 
 Simplicity counts. A tiny score win that adds a large special case is not worth keeping. Deleting complexity without making the score worse is worth keeping.
 
-The first run is the untouched baseline.
+The first run is the untouched baseline of this retarget.
