@@ -35,7 +35,7 @@ The fastest computation is the one the engine proves it does not need to run.
 
 ## Temporal mining is first-class
 
-Columns such as `balance_m12 ... balance_m1` are detected as one chronological series and evaluated in a fused pass. The current kernel materializes ten metrics:
+Columns such as `balance_m12 ... balance_m1` are detected as one chronological series and evaluated in a fused pass. The current kernel materializes thirteen metrics:
 
 - mean;
 - volatility;
@@ -46,7 +46,10 @@ Columns such as `balance_m12 ... balance_m1` are detected as one chronological s
 - current position in the historical range;
 - momentum (newest finite value minus oldest finite value);
 - current value / series mean;
-- recent / previous-window mean.
+- recent / previous-window mean;
+- acceleration (slope of adjacent first differences);
+- RSI of adjacent changes;
+- normalized maximum drawdown from the running peak.
 
 Aggregate windows such as `payment_L3M`, `payment_L4-6M`, and `payment_L12M` also generate recent-vs-long and recent-vs-previous ratios/deltas.
 
