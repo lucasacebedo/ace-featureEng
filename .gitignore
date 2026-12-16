@@ -14,3 +14,5 @@ build/
 benchmarks/results/*.json
 !benchmarks/results/.gitkeep
 .audit/
+autoresearch/results.tsv
+autoresearch/run.log
