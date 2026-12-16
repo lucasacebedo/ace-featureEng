@@ -46,6 +46,8 @@ El default de `.noodle.toml` es Claude Opus. Cada etapa lo pisa:
 
 ## Forma
 
+La fuente es `noodle schema orders` de la versión instalada. `do` es la etapa. `with` es el proveedor. No escribas `status` ni `skill`: el bucle los pone.
+
 ```json
 {
   "orders": [
@@ -53,48 +55,37 @@ El default de `.noodle.toml` es Claude Opus. Cada etapa lo pisa:
       "id": "1",
       "title": "título del ítem",
       "rationale": "qué principio lo pone en la cola",
-      "status": "active",
       "stages": [
         {
-          "task_key": "execute",
-          "skill": "execute",
-          "provider": "codex",
+          "do": "execute",
+          "with": "codex",
           "model": "gpt-5.4",
           "runtime": "process",
-          "status": "pending",
           "prompt": "el ítem, sin inventar alcance"
         },
         {
-          "task_key": "test",
-          "skill": "test",
-          "provider": "claude",
+          "do": "test",
+          "with": "claude",
           "model": "claude-sonnet-4-6",
-          "runtime": "process",
-          "status": "pending"
+          "runtime": "process"
         },
         {
-          "task_key": "review",
-          "skill": "review",
-          "provider": "claude",
+          "do": "review",
+          "with": "claude",
           "model": "claude-opus-4-6",
-          "runtime": "process",
-          "status": "pending"
+          "runtime": "process"
         },
         {
-          "task_key": "deploy",
-          "skill": "deploy",
-          "provider": "claude",
+          "do": "deploy",
+          "with": "claude",
           "model": "claude-sonnet-4-6",
-          "runtime": "process",
-          "status": "pending"
+          "runtime": "process"
         },
         {
-          "task_key": "reflect",
-          "skill": "reflect",
-          "provider": "claude",
+          "do": "reflect",
+          "with": "claude",
           "model": "claude-sonnet-4-6",
-          "runtime": "process",
-          "status": "pending"
+          "runtime": "process"
         }
       ]
     }
